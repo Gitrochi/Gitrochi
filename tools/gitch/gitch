@@ -189,6 +189,7 @@ ui_init() {
       -h|--help) help_requested=1 ;;
       --format|-f) expect=format ;;
       --format=*) fmt=${argument#*=} ;;
+      --text) fmt=text ;;
       --out|-o) expect=output ;;
       --out=*) output=${argument#*=} ;;
     esac
@@ -209,6 +210,10 @@ ui_init() {
       # review는 터미널에서도 기본 JSON입니다. 다른 graph 명령의 기본 형식은
       # fancy_out의 실행 주체·배너 규칙과 동일하게 판단해야 합니다.
       if [ "$help_requested" = 0 ]; then
+        case "$sub" in
+          diff|check|review|watch|index|languages) ;;
+          *) [ -n "$output" ] || [ "$(lower "$fmt")" != text ] || return 0 ;;
+        esac
         [ "$sub" != review ] || [ "$fmt" = html ] || return 0
         if [ -z "$fmt" ] && ! fancy_out; then return 0; fi
       fi ;;
@@ -7371,14 +7376,15 @@ app_cmd() {
 # 추적하는 파일(git ls-files)만 본다. 큰 저장소에서도 파일마다 프로세스를 띄우지 않게 언어 해석은 awk 한 번에 하고,
 # 결과 레코드(0 통계·안내 / 1 노드 / 2 연결, 탭 구분)를 sort 로 순서를 고정한 뒤 json · dot 으로 바꾼다. html 은 json 을 품은 오프라인 한 페이지.
 
-GRAPH_USAGE='사용법: gitch graph [files|modules|changes|tree] [--format html|json|svg|png|dot] [--out 파일] [--open|--no-open] [폴더|저장소]
+GRAPH_USAGE='사용법: gitch graph [files|modules|changes|tree] [--text|--format html|json|svg|png|dot|text] [--out 파일] [--open|--no-open] [폴더|저장소]
        gitch graph diff [기준] …  ·  gitch graph review …  ·  gitch graph check …   (각각 --help, graph 는 짧게 g)
   files    여러 언어의 소스 파일과 import/include (Swift · JVM 타입 이름 참조는 추정) — 기본
   modules  모듈/타깃 의존 (SwiftPM · Tuist · npm · Cargo · Go · Gradle · Maven · Python · .NET · Composer · Bundler · Pub · CMake)
   changes  자주 같이 커밋되는 파일 쌍과 바뀐 횟수(핫스팟)
   tree     폴더 구조와 크기 · 파일 수
   --format   기본: 사람이 보는 터미널이면 html(만들고 열기), 아니면 json(표준출력). svg · png 는 graphviz 의 dot
-  --out 파일 확장자로 형식을 고른다(- 는 표준출력). 없으면 html · svg · png 는 임시 폴더, json · dot 은 표준출력
+  --text = --format text · 터미널에서 보기: gitch graph tree --text · 저장: gitch graph tree --out graph.txt
+  --out 파일 확장자로 형식을 고른다(- 는 표준출력). 없으면 html · svg · png 는 임시 폴더, json · dot · text 는 표준출력
   --json = --format json · --no-external 저장소 밖 패키지 · 모듈 빼기 · [폴더] 그 폴더 아래만
   [저장소]   폴더가 아니면 계정 폴더(설정의 folder) 바로 아래에서 그 이름의 저장소(대소문자 무시, 겹치면 계정/이름) —
              어디서든 gitch g my-app · 저장소 밖에서 그냥 부르면 계정 폴더의 저장소를 알려 준다
@@ -8327,7 +8333,7 @@ graph_affected_cmd() {
     case "$a" in
       --base) shift; GRAPH_AFFECTED_BASE=${1:-}; [ -n "$GRAPH_AFFECTED_BASE" ] || die "--base 뒤에 커밋이 필요합니다." ;;
       --base=*) GRAPH_AFFECTED_BASE=${a#*=} ;;
-      -h|--help) say 'gitch g affected [--base 기준] [--json|--format html] [폴더] — 변경 파일과 역방향 의존 영향 범위. 삭제한 파일은 기준 커밋의 연결도 따라갑니다. 기본 기준은 기본 브랜치와 갈라진 곳이며 커밋하지 않은 변경도 포함합니다.'; return 0 ;;
+      -h|--help) say 'gitch g affected [--base 기준] [--text|--json|--format html] [폴더] — 변경 파일과 역방향 의존 영향 범위. 삭제한 파일은 기준 커밋의 연결도 따라갑니다. 기본 기준은 기본 브랜치와 갈라진 곳이며 커밋하지 않은 변경도 포함합니다.'; return 0 ;;
       *) args+=("$a") ;;
     esac
     shift
@@ -8621,6 +8627,9 @@ graph_collect() {   # $1 임시 폴더 $2 관계 $3 범위 $4 외부 빼기 $5 s
 }
 
 graph_cmd() {   # [files|modules|changes|tree] [옵션...] [폴더] · diff … · check …
+  # Keep the display locale across nested graph commands before selecting bytewise collation.
+  local graph_text_locale="${graph_text_locale:-${LC_ALL:-${LC_CTYPE:-${LANG:-C}}}}"
+  local graph_text_language="${graph_text_language:-${GITCH_GRAPH_LANG:-${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}}}"
   # BSD awk는 일부 UTF-8 로캘에서 서로 다른 한글 경로도 같다고 비교한다.
   # 경로 키·구분자는 모든 분석 단계에서 같은 바이트 순서로 다룬다.
   local LC_ALL=C
@@ -8648,6 +8657,7 @@ graph_cmd() {   # [files|modules|changes|tree] [옵션...] [폴더] · diff … 
       --format|-f) shift; fmt=${1:-} ;;
       --format=*) fmt=${a#*=} ;;
       --json) fmt=json ;;
+      --text) fmt=text ;;
       --precise) precise=1 ;;
       --no-cache) GRAPH_CACHE=0 ;;
       --index) shift; indexfile=${1:-}; [ -n "$indexfile" ] || die "--index 뒤에 SCIP 파일 경로가 필요합니다."; precise=1 ;;
@@ -8700,19 +8710,19 @@ graph_cmd() {   # [files|modules|changes|tree] [옵션...] [폴더] · diff … 
   case "$out" in ""|-|/*) ;; *) out="$PWD/$out" ;; esac
   if [ -z "$fmt" ]; then
     case "$(lower "$out")" in
-      *.json) fmt=json ;; *.html|*.htm) fmt=html ;; *.svg) fmt=svg ;; *.png) fmt=png ;; *.dot|*.gv) fmt="dot" ;;
+      *.json) fmt=json ;; *.txt) fmt=text ;; *.html|*.htm) fmt=html ;; *.svg) fmt=svg ;; *.png) fmt=png ;; *.dot|*.gv) fmt="dot" ;;
       *) if fancy_out; then fmt=html; else fmt=json; fi ;;
     esac
   fi
   fmt=$(lower "$fmt")
   case "$fmt" in
-    json|html|dot) ;;
+    json|html|dot|text) ;;
     svg|png) command -v dot >/dev/null 2>&1 || die "$fmt 그림은 graphviz 의 dot 으로 만듭니다 → $(install_hint graphviz Graphviz.Graphviz)  (설치 없이 보려면 --format html)" ;;
-    *) die "--format 은 html, json, svg, png, dot 중 하나입니다: $fmt" ;;
+    *) die "--format 은 html, json, svg, png, dot, text 중 하나입니다: $fmt" ;;
   esac
   if [ -z "$out" ]; then
     case "$fmt" in
-      json|dot) out=- ;;
+      json|dot|text) out=- ;;
       *) out="${TMPDIR:-/tmp}"; out="${out%/}/gitch-graph/$repo-$rel${prefix:+-$(printf '%s' "${prefix%/}" | tr '/ ' '--')}.$fmt" ;;
     esac
   fi
@@ -8755,6 +8765,17 @@ graph_cmd() {   # [files|modules|changes|tree] [옵션...] [폴더] · diff … 
         [ ! -f "$tmp/review/review.json" ] || { printf ',"review":'; cat "$tmp/review/review.json"; }
         [ -f "$GRAPH_RULES_FILE" ] && { printf ',"rules":'; graph_rules_eval "$tmp" "$GRAPH_RULES_FILE"; }   # 분석 창의 「규칙 위반」
         printf '}\n'; } | graph_html > "$tmp/out" ;;
+    text)
+      local ascii=0 language=en
+      if [ "$out" = - ] && [ -t 1 ]; then
+        case "$graph_text_locale" in *[Uu][Tt][Ff]*8*) ;; *) ascii=1 ;; esac
+        [ "${TERM:-}" != dumb ] || ascii=1
+      fi
+      if [ "$ascii" = 0 ]; then
+        case "$(lower "${graph_text_language%%[-_.@]*}")" in ko) language=ko ;; ja) language=ja ;; esac
+      fi
+      GITCH_TEXT_REPO="$repo" GITCH_TEXT_SCOPE="${prefix%/}" awk -v rel="$rel" -v ascii="$ascii" -v language="$language" "$(graph_awk_text)" "$tmp/rec" > "$tmp/out" \
+        || die "Could not render the text graph." ;;
     dot) awk "${meta[@]}" "$(graph_awk_lib)$(graph_awk_dot)" "$tmp/rec" > "$tmp/out" ;;
     *)
       [ -n "$fancy" ] && [ "$n_nodes" -gt 1500 ] && printf '\r\033[K  %s' "${DIM}노드가 ${n_nodes}개라 dot 이 오래 걸릴 수 있습니다 (빠르게 보려면 --format html)…${RESET}"
@@ -8765,7 +8786,7 @@ graph_cmd() {   # [files|modules|changes|tree] [옵션...] [폴더] · diff … 
 
   if [ "$out" = - ]; then
     cat "$tmp/out"
-    [ "$n_nodes" = 0 ] && warn "$(graph_empty_hint "$rel" "$langs")" >&2
+    [ "$n_nodes" = 0 ] && [ "$fmt" != text ] && warn "$(graph_empty_hint "$rel" "$langs")" >&2
     return 0
   fi
   graph_copy_atomic "$tmp/out" "$out"
@@ -8774,10 +8795,10 @@ graph_cmd() {   # [files|modules|changes|tree] [옵션...] [폴더] · diff … 
     [ "$opn" != 1 ] || graph_open "$out" >/dev/null 2>&1
     cat "$tmp/out"; return 0
   fi
-  [ "$n_nodes" = 0 ] && warn "$(graph_empty_hint "$rel" "$langs")"
+  [ "$n_nodes" = 0 ] && [ "$fmt" != text ] && warn "$(graph_empty_hint "$rel" "$langs")"
   ok "구조 그래프 ($(graph_rel_word "$rel")): 노드 ${n_nodes}개 · 연결 ${n_edges}개$( [ "$n_heur" -gt 0 ] && printf ' (추정 %s개)' "$n_heur")"
   say "  $(tilde "$out")"
-  if [ "$opn" = 1 ] || { [ "$opn" = auto ] && [ -n "$fancy" ] && [ "$fmt" != json ] && [ "$fmt" != dot ]; }; then
+  if [ "$opn" = 1 ] || { [ "$opn" = auto ] && [ -n "$fancy" ] && [[ "$fmt" = html || "$fmt" = svg || "$fmt" = png ]]; }; then
     graph_open "$out" && dim "  열었습니다. (열지 않으려면 --no-open)"
   fi
   say "GRAPH_FILE=$out NODES=$n_nodes EDGES=$n_edges"
@@ -11483,6 +11504,154 @@ function cycles(r,   e, g, gt, c) {
   }
   scc(g); scc(gt)
   for (c = 1; c <= NC[g]; c++) if (CS[g, c] > 1) print "V\t" (cyctrust(g, c, gt) ? "error" : "warning") "\t" RL[r] "\t" RTX[r] "\tno-cycles\t" ckey(g, c) "\t"
+}
+AWKEOF
+}
+
+graph_awk_text() {
+  cat <<'AWKEOF'
+BEGIN {
+  FS = "\t"
+  title["files"] = localize("File dependencies", "파일 의존 관계", "ファイルの依存関係")
+  title["modules"] = localize("Module dependencies", "모듈 의존 관계", "モジュールの依存関係")
+  title["changes"] = localize("Co-changing files", "자주 함께 바뀌는 파일", "よく一緒に変更されるファイル")
+  title["tree"] = localize("Directory tree", "폴더 구조", "ディレクトリツリー")
+  arrow = ascii ? " -> " : " → "; both = ascii ? " <-> " : " ↔ "
+  tee = ascii ? "|-- " : "├── "; end = ascii ? "`-- " : "└── "
+  bar = ascii ? "|   " : "│   "; dots = ascii ? "..." : "…"
+  sep = ascii ? " | " : " · "
+  unit["node"] = localize("%d node", "노드 %d개", "ノード%d個")
+  unit["edge"] = localize("%d edge", "연결 %d개", "接続%d本")
+  unit["file"] = localize("%d file", "파일 %d개", "ファイル%d件")
+  unit["commit"] = localize("%d commit", "커밋 %d개", "コミット%d件")
+  unit["pair"] = localize("%d pair", "파일 쌍 %d개", "ペア%d組")
+  edgeLimit = 16; listLimit = 8; treeLimit = 24
+  repo = ENVIRON["GITCH_TEXT_REPO"]; scope = ENVIRON["GITCH_TEXT_SCOPE"]
+}
+function term_text(value,    out) {
+  if (value !~ /[[:cntrl:]\200-\237]/) return value
+  gsub(/[[:cntrl:]]|\302[\200-\237]|\342\200[\252-\256]|\342\201[\246-\251]/, "?", value)
+  # In the C locale a continuation byte can be printable UTF-8 or a raw C1 control.
+  while (match(value, /[\302-\337][\200-\277]|[\340-\357][\200-\277][\200-\277]|[\360-\364][\200-\277][\200-\277][\200-\277]|[\200-\237]/)) {
+    out = out substr(value, 1, RSTART - 1) (RLENGTH == 1 ? "?" : substr(value, RSTART, RLENGTH))
+    value = substr(value, RSTART + RLENGTH)
+  }
+  return out value
+}
+function localize(en, ko, ja) { return language == "ko" ? ko : (language == "ja" ? ja : en) }
+function quantity(n, noun) {
+  return sprintf(unit[noun], n) (language == "en" && n != 1 ? "s" : "")
+}
+function omitted(total, limit, noun,    n, count) {
+  n = total - limit
+  if (n <= 0) return
+  count = quantity(n, noun)
+  print "  " dots " " localize(n " more " noun (n == 1 ? "" : "s"), "그 외 " count, "ほか" count)
+}
+function number_attr(attrs, key,    number) {
+  if (!match(attrs, "\"" key "\":[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?")) return 0
+  number = substr(attrs, RSTART, RLENGTH); sub(/^.*:/, "", number)
+  return number + 0
+}
+function size_label(bytes) {
+  if (bytes >= 1073741824) return sprintf("%.1f GiB", bytes / 1073741824)
+  if (bytes >= 1048576) return sprintf("%.1f MiB", bytes / 1048576)
+  if (bytes >= 1024) return sprintf("%.1f KiB", bytes / 1024)
+  return bytes " B"
+}
+# Equal scores retain the bytewise order of the incoming records.
+function rank_row(row, score, count, rows, scores,    pos) {
+  if (count > listLimit && score <= scores[listLimit]) return
+  pos = count < listLimit ? count : listLimit
+  while (pos > 1 && score > scores[pos - 1]) {
+    rows[pos] = rows[pos - 1]; scores[pos] = scores[pos - 1]; pos--
+  }
+  rows[pos] = row; scores[pos] = score
+}
+$1 == 0 && $2 == "affected" { hasImpact = 1; next }
+$1 == 1 {
+  nodes++
+  if (rel == "tree") {
+    isFolder = ($3 == "folder")
+    label[$2] = $4 (isFolder ? "/" : "")
+    detail[$2] = (isFolder ? quantity(number_attr($6, "files"), "file") ", " : "") size_label(number_attr($6, "bytes"))
+    if (isFolder && number_attr($6, "depth") == 0) root = $2
+  } else if (rel == "changes") {
+    rank_row($2, number_attr($6, "changes"), nodes, hotFile, changeCount)
+  } else {
+    ids[nodes] = $2
+    if ($6 ~ /"affected":true/) {
+      changed = ($6 ~ /"changed":true/)
+      state = changed ? localize("changed", "변경됨", "変更あり") : localize("affected", "영향받음", "影響あり")
+      rank_row($2 "  [" state "]", changed, ++impactCount, impactRow, impactPriority)
+    }
+  }
+  next
+}
+$1 == 2 {
+  edges++
+  if (rel == "tree") {
+    children[$2, ++childCount[$2]] = $3
+  } else if (rel == "changes") {
+    rank_row($2 both $3, $5 + 0, edges, pair, sharedCount)
+  } else {
+    connected[$2] = connected[$3] = 1
+    if (edges <= edgeLimit) {
+      source[edges] = $2
+      dependency[edges] = $3 "  [" $4 ($6 == "h" ? ", " localize("heuristic", "추정", "推定") : "") "]"
+    }
+  }
+}
+function dependencies(    visible, first, after, j, prefix) {
+  visible = edges < edgeLimit ? edges : edgeLimit
+  for (first = 1; first <= visible; first = after) {
+    after = first + 1
+    while (after <= visible && source[after] == source[first]) after++
+    prefix = "  " term_text(source[first])
+    if (after > first + 1) { print prefix; prefix = "   " }
+    for (j = first; j < after; j++) print prefix arrow term_text(dependency[j])
+  }
+}
+function tree_rows(id, indent, connector,    i, child, last) {
+  print indent connector term_text(id == root ? id : label[id]) "  (" detail[id] ")"
+  shown++
+  if (id != root) indent = indent (connector == tee ? bar : "    ")
+  for (i = 1; i <= childCount[id] && shown < treeLimit; i++) {
+    child = children[id, i]; last = (i == childCount[id])
+    tree_rows(child, indent, last ? end : tee)
+  }
+}
+END {
+  print title[rel] sep term_text(repo (scope == "" ? "" : "/" scope))
+  print quantity(nodes, "node") sep quantity(edges, "edge")
+  if (!nodes) { print localize("No nodes in this graph.", "표시할 노드가 없습니다.", "表示するノードはありません。"); exit }
+  if (rel == "tree") {
+    print ""
+    tree_rows(root, "", ""); omitted(nodes, treeLimit, "node")
+  } else if (rel == "changes") {
+    print "\n" localize("Most frequent pairs", "자주 함께 바뀐 파일 쌍", "一緒に変更された回数が多いペア")
+    if (!edges) print "  " localize("No co-changing pairs.", "함께 바뀐 파일 쌍이 없습니다.", "一緒に変更されたペアはありません。")
+    for (i = 1; i <= edges && i <= listLimit; i++) print "  " term_text(pair[i]) "  (" quantity(sharedCount[i], "commit") ")"
+    omitted(edges, listLimit, "pair")
+    print "\n" localize("Most changed files", "자주 바뀐 파일", "変更回数が多いファイル")
+    for (i = 1; i <= nodes && i <= listLimit; i++) print "  " term_text(hotFile[i]) "  (" quantity(changeCount[i], "commit") ")"
+    omitted(nodes, listLimit, "file")
+  } else {
+    if (hasImpact) {
+      print "\n" localize("Affected nodes", "영향받는 노드", "影響を受けるノード")
+      if (!impactCount) print "  " localize("No affected nodes.", "영향받는 노드가 없습니다.", "影響を受けるノードはありません。")
+      for (i = 1; i <= impactCount && i <= listLimit; i++) print "  " term_text(impactRow[i])
+      omitted(impactCount, listLimit, "node")
+    }
+    if (edges) print "\n" localize("Dependencies", "의존 관계", "依存関係")
+    dependencies()
+    omitted(edges, edgeLimit, "edge")
+    for (i = 1; i <= nodes; i++) if (!(ids[i] in connected)) {
+      if (!isolated++) print "\n" localize("Isolated nodes", "연결이 없는 노드", "接続のないノード")
+      if (isolated <= listLimit) print "  " term_text(ids[i])
+    }
+    omitted(isolated, listLimit, "node")
+  }
 }
 AWKEOF
 }
@@ -21347,7 +21516,11 @@ completion_candidates() {   # _complete -- 이후: 실행 파일 이름을 뺀 �
       case "$langs" in *,*) stem="$stem${langs%,*}," ;; esac
       graph_languages | cut -d'|' -f1 | while IFS= read -r candidate; do printf '%s%s\n' "$stem" "$candidate"; done
       printf '%sweb\n%sjvm\n' "$stem" "$stem"
-    elif [ "$prev" = --format ]; then printf '%s\n' html json dot svg png
+    elif [ "$prev" = --format ]; then
+      printf '%s\n' html json dot svg png
+      case "$cmd" in
+        g|graph) case "${words[1]:-}" in review|watch|index|languages) ;; *) printf '%s\n' text ;; esac ;;
+      esac
     elif [ "$prev" = --view ]; then printf '%s\n' graph files modules changes tree affected precise diff
     elif [ "$prev" = --language ]; then printf '%s\n' ts js python java kotlin scala
     elif [ "$prev" = --interval ]; then printf '%s\n' 1 2 5 10 30 60
@@ -21365,6 +21538,7 @@ completion_candidates() {   # _complete -- 이후: 실행 파일 이름을 뺀 �
       case "$cmd" in
         g|graph)
           printf '%s\n' --help --json --format --out --open --no-open --lang --no-external --since --max-commits --max-files --min --depth --files --base --rules --init --precise --index --no-cache
+          case "${words[1]:-}" in diff|check|review|watch|index|languages) ;; *) printf '%s\n' --text ;; esac
           [ "${words[1]:-}" != watch ] || printf '%s\n' --detach --interval
           [ "${words[1]:-}" != index ] || printf '%s\n' --language --project-name ;;
         overlap) printf '%s\n' --help --json --watch --current --interval --no-deps --fail-on-overlap ;;
@@ -22773,13 +22947,14 @@ gitch overlap --watch --interval 5' ;;
       H_EX='gitch report --today
 gitch report --days 7 --json' ;;
     graph) H_GROUP='inspect'; H_TIER='main'; H_ALIAS='g'; H_SUBS='diff review check languages index affected watch'
-      H_USAGE='gitch graph [files|modules|changes|tree] [--format html|json|svg|png] [폴더|저장소]'
+      H_USAGE='gitch graph [files|modules|changes|tree] [--text|--format html|json|svg|png|dot|text] [폴더|저장소]'
       H_DESC='구조 그래프: import · 모듈 의존 · 같이 바뀌는 파일 · 폴더 (짧게 g, 하위 명령마다 --help).'
       H_SHORT='gitch graph [files|modules|changes|...]'
       H_SUM='구조 그래프: import / 모듈 의존 / 같이 바뀌는 파일 / 폴더 (짧게 g)'
       H_OWN='graph_cmd'
       H_WRITES='결과 파일(--out)과 check --init 의 규칙 파일만 (저장소는 읽기 전용)'
       H_EX='gitch g
+gitch graph tree --text
 gitch graph diff main --format json' ;;
     schema) H_GROUP='inspect'
       H_USAGE='gitch schema [public|graph|error|status|ck|preflight|...]'
