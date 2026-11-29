@@ -2757,9 +2757,12 @@ log_cmd() {
 
 diff_cmd() {
   require_repo
+  local diff_status u
   if has_head; then git --no-pager diff HEAD "$@"; else git --no-pager diff --cached "$@"; fi
-  local u; u=$(git -c core.quotepath=off ls-files --others --exclude-standard)
+  diff_status=$?
+  u=$(git -c core.quotepath=off ls-files --others --exclude-standard)
   if [ -n "$u" ]; then echo ""; echo "새 파일 (diff 에는 안 나옴):"; printf '%s\n' "$u" | sed 's/^/  /'; fi
+  return "$diff_status"
 }
 
 branch_cmd() {
@@ -23264,7 +23267,7 @@ case "${1:-}" in
   ck|check) shift; check_cmd "$@"; exit $? ;;
   preflight|pf) shift; preflight_cmd "$@"; exit $? ;;
   l|log) shift; arity 'gitch l [개수]' 1 "$@"; log_cmd "${1:-}"; exit $? ;;
-  d|diff) shift; diff_cmd "$@"; exit 0 ;;
+  d|diff) shift; diff_cmd "$@"; exit $? ;;
   b|branch) shift; arity 'gitch b [이름]' 1 "$@"; branch_cmd "${1:-}"; exit $? ;;
   undo) shift; arity 'gitch undo' 0 "$@"; undo_cmd; exit $? ;;
   amend) shift; amend_cmd "$@"; exit $? ;;
