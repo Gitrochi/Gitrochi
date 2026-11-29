@@ -1,6 +1,30 @@
 # shellcheck shell=bash
 # 경로 경계와 내용 변경이 없는 머지의 회귀 검사. 임시 HOME/저장소만 사용한다.
 
+test_diff_preserves_git_exit_status() {
+  setup_alice_repo
+  echo new > untracked.txt
+  run gitch diff --exit-code; assert_ok; assert_out untracked.txt
+
+  echo staged > tracked.txt
+  git add tracked.txt || fail stage
+  run gitch d --exit-code; assert_rc 1; assert_out '+staged'; assert_out untracked.txt
+  run gitch diff; assert_ok; assert_out '+staged'; assert_out untracked.txt
+
+  run git diff HEAD --invalid-diff-option; assert_fail
+  local git_status=$RC
+  run gitch diff --invalid-diff-option; assert_rc "$git_status"
+}
+
+test_diff_preserves_exit_status_before_first_commit() {
+  mk_repo "$T/repo"
+  cd "$T/repo" || fail cd
+  run gitch d --quiet; assert_ok
+  echo staged > tracked.txt
+  git add tracked.txt || fail stage
+  run gitch diff --quiet; assert_rc 1
+}
+
 test_check_json_preserves_literal_filenames() {
   mac_only || return 0   # Windows 파일명에는 탭·줄바꿈·따옴표를 쓸 수 없다.
   setup_alice_repo
