@@ -1,5 +1,26 @@
 # shellcheck shell=bash
-# Real browser checks for app overrides, browser preferences, and offline report localization.
+# Graph language preferences in terminal previews and offline reports.
+
+test_graph_text_locale_preferences() {
+  gr_repo "$T/locale-preview"
+  echo a | gr_put src/a.ts
+  echo b | gr_put src/b.ts
+  gr_commit
+
+  LC_ALL=C GITCH_GRAPH_LANG=ko-KR run gitch graph tree --text --files
+  assert_ok; assert_out '폴더 구조'; assert_out '파일'; assert_out '├── a.ts'
+  assert_no_out 'Directory tree'; assert_no_out '2 files'
+  LC_ALL=C GITCH_GRAPH_LANG=ja-JP run gitch graph changes --text --min 1
+  assert_ok; assert_out 'よく一緒に変更されるファイル'; assert_out 'コミット'; assert_out 'src/a.ts ↔ src/b.ts'
+  assert_no_out 'Most frequent pairs'; assert_no_out 'Most changed files'
+
+  local locale_name
+  locale_name=$(locale -a 2>/dev/null | grep -Ei '^ko_KR\.(UTF-?8)$' | head -1)
+  if [ -n "$locale_name" ]; then
+    run env -u GITCH_GRAPH_LANG LC_ALL="$locale_name" gitch graph tree --text
+    assert_ok; assert_out '폴더 구조'
+  fi
+}
 
 graph_locale_chrome() {
   local candidate

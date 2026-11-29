@@ -87,6 +87,21 @@ gitch wt list --json
 
 The existing repository reader and MCP integration remain available through the app's repository menu. See the [repository reader documentation](../tools/gitrochi-mcp/README.md) for connecting external AI tools.
 
+## Read a graph in the terminal
+
+`gitch graph tree --text --depth 2` shows the directory hierarchy with file counts and sizes. Add `--files` to include individual files.
+
+```sh
+gitch graph files --text src
+gitch graph modules --text
+gitch graph changes --text --since "30 days ago"
+gitch graph tree --depth 2 --out structure.txt
+```
+
+For files and modules, follow the arrow from a source to its dependency. The changes view lists the file pairs that shared the most commits, then the most frequently changed files. Repeated sources appear once above their dependencies. Large previews show how many entries were omitted. Narrow the preview with a folder or use `--json` for the full graph.
+
+`--text` is short for `--format text`. Without a format, an interactive terminal opens the HTML graph and a pipe receives JSON. The text view uses the terminal locale for English, Korean or Japanese labels. Set `GITCH_GRAPH_LANG` to `en`, `ko` or `ja` to choose a language. Non-UTF-8 terminals and `TERM=dumb` use English labels and ASCII connectors.
+
 ## Help and shell completion
 
 ```sh

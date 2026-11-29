@@ -629,6 +629,103 @@ test_graph_tree_sizes() {
   gr_no_node docs/
 }
 
+test_graph_text_dependencies_and_export() {
+  export GITCH_GRAPH_LANG=en
+  gr_repo "$T/dependencies"
+  printf 'import "./model";\n' | gr_put 'src/entry point.ts'
+  printf 'export const model = 1;\n' | gr_put src/model.ts
+  printf 'export const spare = 1;\n' | gr_put 'src/échantillon.ts'
+  printf '{"name":"app","dependencies":{"core":"1"}}\n' | gr_put app/package.json
+  printf '{"name":"core"}\n' | gr_put core/package.json
+  gr_commit
+
+  run gitch g files --format text
+  assert_ok
+  assert_out 'File dependencies'
+  assert_out '5 nodes'
+  assert_out '1 edge'
+  assert_out 'src/entry point.ts → src/model.ts'
+  assert_out '[import]'
+  assert_out 'Isolated nodes'
+  assert_out 'src/échantillon.ts'
+  assert_no_out $'\033'
+  local preview="$OUT" opened="$T/out/report.txt"
+  run gitch graph --text --out -
+  assert_ok; assert_eq "$OUT" "$preview"
+  GITCH_BANNER=always run gitch graph files --out "$T/out/report.txt"
+  assert_ok; assert_out "GRAPH_FILE=$T/out/report.txt NODES=5 EDGES=1"
+  assert_eq "$(cat "$T/out/report.txt")" "$preview"
+  [ ! -s "$T/opened" ] || fail 'A text export opened an application automatically'
+  run gitch graph --out "$T/out/report.txt" --open
+  assert_ok
+  [ -z "$IS_WIN" ] || opened=$(cygpath -w "$opened")
+  grep -qF "open $opened" "$T/opened" || fail 'The explicit --open flag did not open the text export'
+
+  run gitch graph modules --text
+  assert_ok
+  assert_out 'Module dependencies'
+  assert_out 'npm:app → npm:core'
+  assert_out '[depends]'
+  run gitch graph files --text --lang rust
+  assert_ok
+  assert_out '0 nodes'
+  assert_out 'No nodes in this graph.'
+
+  echo '// changed' >> src/model.ts
+  run gitch graph affected --base HEAD --text
+  assert_ok; assert_out 'Affected nodes'
+  printf '%s\n' "$OUT" | grep -F 'src/entry point.ts' | grep -qF '[affected]' || fail 'Missing dependent in affected preview'
+  printf '%s\n' "$OUT" | grep -F 'src/model.ts' | grep -qF '[changed]' || fail 'Missing changed file in affected preview'
+}
+
+test_graph_text_tree_and_changes() {
+  export GITCH_GRAPH_LANG=en
+  gr_repo "$T/structure"
+  echo a | gr_put src/a.ts
+  echo b | gr_put src/lib/b.ts
+  echo c | gr_put src/lib/c.ts
+  gr_commit first
+  echo bb >> src/lib/b.ts; echo cc >> src/lib/c.ts; gr_commit second
+  echo bbb >> src/lib/b.ts; echo ccc >> src/lib/c.ts; gr_commit third
+  run gitch graph tree --text --files src
+  assert_ok
+  assert_out 'Directory tree'
+  assert_out 'structure/src'
+  assert_out '└── lib/'
+  assert_out '├── b.ts'
+  assert_out '└── c.ts'
+  assert_out '2 files'
+  run gitch graph changes --text --min 1
+  assert_ok
+  assert_out 'Co-changing files'
+  assert_out 'Most frequent pairs'
+  assert_out 'src/lib/b.ts ↔ src/lib/c.ts  (3 commits)'
+  assert_out 'Most changed files'
+  case "$OUT" in *'src/lib/b.ts ↔ src/lib/c.ts'*'src/a.ts ↔ src/lib/b.ts'*) ;; *) fail 'Most frequent pairs should be listed first' ;; esac
+  case "${OUT#*Most changed files}" in *'src/lib/b.ts'*'src/lib/c.ts'*'src/a.ts'*) ;; *) fail 'Files should be ranked by commit count with stable ties' ;; esac
+}
+
+test_graph_text_limits_dependency_rows() {
+  export GITCH_GRAPH_LANG=en
+  gr_repo "$T/many-files"
+  local i
+  for i in $(seq 1 18); do
+    printf 'import "./f%02d";\n' "$i" >> entry.ts
+    printf 'export const value = %d;\n' "$i" > "$(printf 'f%02d.ts' "$i")"
+  done
+  gr_commit
+  run gitch graph files --text
+  assert_ok
+  assert_out '19 nodes'
+  assert_out '18 edges'
+  assert_eq "$(printf '%s\n' "$OUT" | grep -cF 'entry.ts')" 1 'The source of multiple edges should appear once'
+  assert_eq "$(printf '%s\n' "$OUT" | grep -cF '→ f')" 16
+  assert_out '→ f01.ts  [import]'
+  assert_out '→ f16.ts  [import]'
+  assert_out '2 more'
+  assert_no_out 'f18.ts'
+}
+
 test_graph_formats_and_output() {
   gr_repo "$T/fmt"
   printf 'import x from "</script><b>"\nimport { y } from "./y"\n' | gr_put src/a.ts

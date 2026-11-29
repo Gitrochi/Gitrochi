@@ -259,6 +259,20 @@ EOF
   assert_out 'digraph'
 }
 
+test_terminal_ui_graph_text_stdout() {
+  mac_only || return 0
+  export GITCH_GRAPH_LANG=en
+  terminal_ui_repo
+  run gitch graph files --text
+  assert_ok
+  local preview="$OUT"
+  terminal_ui_run 80 env GITCH_ACTOR=human GITCH_COLOR=always GITCH_BANNER=always gitch graph files --text
+  assert_ok; assert_eq "$OUT" "$preview" 'Text preview should start with the graph on a terminal'
+  terminal_ui_run 80 env GITCH_ACTOR=human GITCH_GRAPH_LANG=ko-KR LC_ALL=C TERM=dumb gitch graph files --text
+  assert_ok; assert_out 'File dependencies'; assert_out 'src/app.ts -> src/api.ts'
+  assert_no_out '→'; assert_no_out $'\033'
+}
+
 test_terminal_ui_analysis_commands_keep_paths_and_results() {
   mac_only || return 0
   terminal_ui_repo

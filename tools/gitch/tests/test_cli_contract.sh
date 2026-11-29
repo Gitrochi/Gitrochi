@@ -236,6 +236,8 @@ test_cli_completion_candidates_are_dynamic_and_preserve_words() {
   run gitch _complete -- g --lang ts,py; assert_ok; assert_eq "$OUT" ts,python
   run gitch _complete -- g --lang=py; assert_ok; assert_eq "$OUT" --lang=python
   run gitch _complete -- g --format j; assert_ok; assert_eq "$OUT" json
+  run gitch _complete -- graph files --format te; assert_ok; assert_eq "$OUT" text
+  run gitch _complete -- g --tex; assert_ok; assert_eq "$OUT" --text
   run gitch _complete -- g wat; assert_ok; assert_eq "$OUT" watch
   run gitch _complete -- g watch --det; assert_ok; assert_eq "$OUT" --detach
   run gitch _complete -- g --pre; assert_ok; assert_eq "$OUT" --precise
