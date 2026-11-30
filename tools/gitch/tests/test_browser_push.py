@@ -106,6 +106,11 @@ class FakeGitLab(BaseHTTPRequestHandler):
             mr = dict(body, iid=len(mrs) + 1, web_url=f"https://gitlab.example.com/{PROJECT}/-/merge_requests/{len(mrs) + 1}")
             mrs.append(mr)
             return self.send(201, mr)
+        if rest == ["repository", "branches"]:
+            if self.rg("rev-parse", "--verify", "-q", "refs/heads/" + body["branch"], check=False):
+                return self.send(400, {"message": "Branch already exists"})
+            self.rg("update-ref", "refs/heads/" + body["branch"], body["ref"])
+            return self.send(201, {"name": body["branch"], "commit": {"id": body["ref"]}})
         if rest != ["repository", "commits"]:
             return self.send(404, {"message": "no route"})
         with self.server.lock:
@@ -383,6 +388,82 @@ class BrowserPushTests(unittest.TestCase):
         r = subprocess.run(cmd, cwd=self.local, capture_output=True, env=self.env)
         self.assertEqual(r.returncode, 1)
         self.assertIn("찾지 못했습니다", r.stderr.decode("utf-8"))
+
+    def test_the_remote_tracking_ref_follows_the_push(self):
+        head = self.commit([("n.txt", b"n\n")])
+        self.assertEqual(self.run_helper("push")[0], 0)
+        self.assertEqual(self.lg("rev-parse", "refs/remotes/origin/feat/x"), head)
+        self.assertEqual(self.lg("rev-list", "--count", "origin/feat/x..HEAD"), "0")
+        head = self.commit([("m.txt", b"m\n")])
+        code, out = self.run_helper("push")
+        self.assertEqual(code, 0, out)
+        self.assertIn("커밋 1개", out)
+        self.assertEqual(self.lg("rev-parse", "refs/remotes/origin/feat/x"), head)
+        self.assert_same_tree()
+
+    def test_plan_then_push_a_reviewed_commit_of_another_branch(self):
+        # The Mac app reviews and pushes a branch's commit, whichever branch is checked out.
+        main = self.lg("rev-parse", "origin/main")
+        first = self.commit([("n.txt", b"n\n")], msg="first")
+        second = self.commit([("m.txt", b"m\n")], msg="second")
+        self.lg("checkout", "-q", "-b", "other", "origin/main")
+        code, out = self.run_helper("plan", "--branch", "feat/x", "--to", "feat/x")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads(out), {"remote": None, "base": main, "commits": 2})
+        self.lg("update-ref", "refs/remotes/fork/main", main)   # the fork remote, fetched
+        code, out = self.run_helper("--remote", "fork", "push", "--branch", "feat/x", "--source", first, "--to", "review/x")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.rg("rev-parse", "review/x^{tree}"), self.lg("rev-parse", f"{first}^{{tree}}"))
+        self.assertEqual(Path(f"{self.hook_log}.args").read_text().strip(), f"fork {PUSH_URL}")
+        self.assertEqual(Path(f"{self.hook_log}.stdin").read_text(), f"refs/heads/feat/x {first} refs/heads/review/x {main}\n")
+        self.assertEqual(self.lg("rev-parse", "refs/remotes/fork/review/x"), first)
+        remote = self.rg("rev-parse", "review/x")
+        code, out = self.run_helper("plan", "--branch", "feat/x", "--source", second, "--to", "review/x")
+        self.assertEqual(json.loads(out), {"remote": remote, "base": first, "commits": 1})
+        self.assertEqual(self.lg("symbolic-ref", "--short", "HEAD"), "other")
+        code, out = self.run_helper("plan", "--branch", "feat/x", "--to", "main")
+        self.assertEqual(code, 1, out)
+        self.assertIn("보호 브랜치", out)
+        code, out = self.run_helper("plan", "--branch", "nope")
+        self.assertEqual(code, 1, out)
+        self.assertIn("올릴 커밋 nope 이 없습니다", out)
+
+    def test_a_new_branch_without_new_commits_is_created(self):
+        main = self.lg("rev-parse", "origin/main")
+        code, out = self.run_helper("push")
+        self.assertEqual(code, 0, out)
+        self.assertIn("만들었습니다", out)
+        self.assertEqual(self.rg("rev-parse", "feat/x"), main)
+        self.assertEqual(self.lg("rev-parse", "refs/remotes/origin/feat/x"), main)
+        self.assertEqual(Path(f"{self.hook_log}.stdin").read_text(), f"refs/heads/feat/x {main} refs/heads/feat/x {main}\n")
+        code, out = self.run_helper("push")
+        self.assertEqual(code, 0, out)
+        self.assertIn("올릴 커밋이 없습니다", out)
+
+    def test_route(self):
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(16)
+        port = listener.getsockname()[1]
+        config = self.dir / "ssh_config"
+        config.write_text(f"Host gitlab-carol\n  HostName 127.0.0.1\n  Port {port}\n")
+        env = dict(self.env, GITCH_BROWSER_PUSH_SSH_CONFIG=str(config))
+
+        def route(url):
+            r = subprocess.run([sys.executable, str(HELPER), "route", url], capture_output=True, env=env)
+            return r.returncode, r.stdout.decode() + r.stderr.decode()
+
+        code, out = route(PUSH_URL)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(json.loads(out), {"host": "127.0.0.1", "port": port, "project": PROJECT, "open": True})
+        code, out = route(f"ssh://git@127.0.0.1:{port}/grp/sub/proj.git")
+        self.assertEqual(json.loads(out), {"host": "127.0.0.1", "port": port, "project": "grp/sub/proj", "open": True})
+        listener.close()
+        self.assertFalse(json.loads(route(PUSH_URL)[1])["open"])
+        for url in ("https://gitlab.example.com/grp/proj.git", "/srv/repo.git"):
+            code, out = route(url)
+            self.assertEqual(code, 1, out)
+            self.assertIn("SSH 주소가 아닙니다", out)
 
     def test_probe(self):
         listener = socket.socket()

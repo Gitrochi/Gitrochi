@@ -2337,3 +2337,8 @@
 "This public key is already registered with %@." = "此公鑰已註冊到 %@。";
 "The saved GitHub token can't add SSH keys (it needs the write:public_key scope). Copy the public key below and add it in GitHub's SSH key settings." = "已儲存的 GitHub 權杖無法新增 SSH 金鑰（需要 write:public_key 權限）。請複製下方的公鑰，並在 GitHub 的 SSH 金鑰設定中新增。";
 "The saved GitLab token can't add SSH keys (it needs the api scope). Copy the public key below and add it in GitLab's SSH key settings." = "已儲存的 GitLab 權杖無法新增 SSH 金鑰（需要 api 權限）。請複製下方的公鑰，並在 GitLab 的 SSH 金鑰設定中新增。";
+"SSH to %@ doesn't answer, so this push goes through the GitLab tab in Google Chrome where you're signed in. GitLab writes the commits again, so their remote SHAs differ from yours." = "SSH（%@）沒有回應，因此將透過已登入的 Google Chrome 中的 GitLab 分頁推送。GitLab 會重新寫入提交，因此遠端 SHA 與本機不同。";
+"Pushing through the browser…" = "正在透過瀏覽器推送…";
+"Force push isn't available through the browser. Push without force once SSH answers again." = "無法透過瀏覽器強制推送。請不要使用強制推送，或等 SSH 恢復回應後再推送。";
+"Couldn't find gitch-browser-push inside Gitrochi." = "在 Gitrochi 中找不到 gitch-browser-push。";
+"Google Chrome sign-in" = "Google Chrome 登入";

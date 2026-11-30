@@ -63,7 +63,7 @@
 	<key>LSMinimumSystemVersion</key>
 	<string>15.0</string>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>Claude Code 세션이 돌고 있는 Terminal 탭을 앞으로 가져오는 데 씁니다.</string>
+	<string>Gitrochi brings the Terminal tab running a Claude Code session to the front, and pushes to GitLab through your signed-in Google Chrome tab when the server's SSH port is blocked.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>

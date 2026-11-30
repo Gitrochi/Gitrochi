@@ -33,6 +33,10 @@ struct PushReviewSheet: View {
                         Label("Force push can replace remote history. The reviewed remote revision is protected by an explicit lease.", symbol: "exclamationmark.triangle")
                             .foregroundStyle(.orange).font(.callout)
                     }
+                    if let route = store.pushReview?.browser {
+                        Label("SSH to \(route.endpoint) doesn't answer, so this push goes through the GitLab tab in Google Chrome where you're signed in. GitLab writes the commits again, so their remote SHAs differ from yours.", symbol: "globe")
+                            .foregroundStyle(.secondary).font(.callout)
+                    }
                     if let plan = store.pushReview {
                         Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 8) {
                             row("Push account", plan.account)
@@ -41,7 +45,9 @@ struct PushReviewSheet: View {
                             row("Push URL", plan.displayURL)
                             row("Destination branch", plan.remote + " / " + String(plan.destination.dropFirst("refs/heads/".count)))
                             row("Source revision", plan.branch + " · " + String(plan.sourceOID.prefix(12)))
-                            row("Remote revision", plan.destinationOID.map { String($0.prefix(12)) } ?? String(localized: "New branch"))
+                            row("Remote revision", plan.destinationOID.map { local in
+                                plan.browserRemoteOID.map { String($0.prefix(12)) + " = " + String(local.prefix(12)) } ?? String(local.prefix(12))
+                            } ?? String(localized: "New branch"))
                         }
                         Text("The account follows gitch policy. SSH and credential helpers choose the network login.")
                             .font(.caption).foregroundStyle(.secondary)

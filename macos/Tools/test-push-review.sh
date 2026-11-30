@@ -44,7 +44,21 @@ enum Gitch {
         let plan = PushReviewPlan(repo: URL(fileURLWithPath: "/demo"), branch: "topic", sourceOID: String(repeating: "a", count: 40), remote: "fork", destination: "refs/heads/topic", pushURL: "ssh://example.com/repo", destinationOID: String(repeating: "b", count: 40), force: true, setUpstream: false, stamp: "", author: "", account: "", credentialAccount: "", commits: [], commitCount: 0, files: [], fileCount: 0, fileScope: "changes", comparisonBase: nil)
         precondition(plan.arguments.contains("--force-with-lease=refs/heads/topic:" + String(repeating: "b", count: 40)))
         precondition(plan.arguments.last == String(repeating: "a", count: 40) + ":refs/heads/topic")
-        print("PushReview passed: destinations, credentials, immutable source, force lease and \(rejected) blocked configurations")
+        for url in ["git@gitlab-carol:grp/app.git", "gitlab.example.com:grp/app.git", "ssh://git@gitlab.example.com:2222/grp/app.git", "SSH://host/x"] {
+            precondition(PushReview.isSSH(url), url)
+        }
+        for url in ["https://gitlab.example.com/grp/app.git", "http://h/x", "/srv/app.git", "./app", "file:///srv/app.git", "git://h/x"] {
+            precondition(!PushReview.isSSH(url), url)
+        }
+        let route = try JSONDecoder().decode(BrowserPushRoute.self, from: Data(#"{"host": "gitlab.example.com", "port": 2222, "project": "grp/app", "open": false}"#.utf8))
+        precondition(route == BrowserPushRoute(host: "gitlab.example.com", port: 2222, project: "grp/app", open: false) && route.endpoint == "gitlab.example.com:2222")
+        let planned = try JSONDecoder().decode(BrowserPushPlan.self, from: Data(#"{"remote": null, "base": "abc", "commits": 2}"#.utf8))
+        precondition(planned.remote == nil && planned.base == "abc" && planned.commits == 2)
+        var browserPlan = plan
+        browserPlan.browser = route
+        precondition(browserPlan.browserArguments(route) == ["--host", "gitlab.example.com", "--project", "grp/app", "--push-url", "ssh://example.com/repo", "--remote", "fork",
+                                                             "push", "--branch", "topic", "--source", String(repeating: "a", count: 40), "--to", "topic"])
+        print("PushReview passed: destinations, credentials, immutable source, force lease, browser route and \(rejected) blocked configurations")
     }
 }
 SWIFT

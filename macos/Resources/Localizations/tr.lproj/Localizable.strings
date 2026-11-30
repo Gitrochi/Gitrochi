@@ -2320,3 +2320,8 @@
 "This public key is already registered with %@." = "Bu ortak anahtar zaten %@ üzerinde kayıtlı.";
 "The saved GitHub token can't add SSH keys (it needs the write:public_key scope). Copy the public key below and add it in GitHub's SSH key settings." = "Kayıtlı GitHub belirteci SSH anahtarı ekleyemiyor (write:public_key izni gerekir). Aşağıdaki ortak anahtarı kopyalayıp GitHub’ın SSH anahtarı ayarlarına ekleyin.";
 "The saved GitLab token can't add SSH keys (it needs the api scope). Copy the public key below and add it in GitLab's SSH key settings." = "Kayıtlı GitLab belirteci SSH anahtarı ekleyemiyor (api izni gerekir). Aşağıdaki ortak anahtarı kopyalayıp GitLab’ın SSH anahtarı ayarlarına ekleyin.";
+"SSH to %@ doesn't answer, so this push goes through the GitLab tab in Google Chrome where you're signed in. GitLab writes the commits again, so their remote SHAs differ from yours." = "%@ adresine SSH yanıt vermiyor; bu yüzden bu push, oturum açtığınız Google Chrome'daki GitLab sekmesi üzerinden yapılacak. GitLab commit'leri yeniden yazdığından uzak SHA'lar sizinkilerden farklı olur.";
+"Pushing through the browser…" = "Tarayıcı üzerinden gönderiliyor…";
+"Force push isn't available through the browser. Push without force once SSH answers again." = "Tarayıcı üzerinden zorla push kullanılamaz. Zorlamadan push yapın ya da SSH yeniden yanıt verdiğinde deneyin.";
+"Couldn't find gitch-browser-push inside Gitrochi." = "Gitrochi içinde gitch-browser-push bulunamadı.";
+"Google Chrome sign-in" = "Google Chrome oturumu";

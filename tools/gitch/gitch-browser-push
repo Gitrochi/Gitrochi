@@ -2,14 +2,19 @@
 """gitch-browser-push — push to GitLab through the signed-in browser when only HTTPS gets out.
 
 Some networks let HTTPS through but not the GitLab server's SSH port. gitch then hands the push to this
-helper (`gitch p --browser`, or gitch.browserPush = auto). It replays each new commit of the current branch
-through the GitLab REST API from a Google Chrome tab on that server, on macOS: the person's own browser
-session makes same-origin requests. No token is created, read or stored.
+helper (`gitch p --browser`, or gitch.browserPush = auto), and so does the Mac app's push review. It replays
+each new commit of a branch through the GitLab REST API from a Google Chrome tab on that server, on macOS:
+the person's own browser session makes same-origin requests. No token is created, read or stored.
 
   probe HOST PORT                         exit 0 when the port answers within a few seconds, 1 when not
-  --host H --project P --push-url U push [--to BRANCH]
-  --host H --project P --push-url U mr --target BRANCH [--title T] [--body B] [--draft]
-  --host H --project P --push-url U status
+  route URL                               JSON {host, port, project, open} for an SSH remote URL, after ssh -G
+  OPTIONS push [--branch B] [--source COMMIT] [--to BRANCH]
+  OPTIONS plan [--branch B] [--source COMMIT] [--to BRANCH]   JSON {remote, base, commits}: what push would send
+  OPTIONS mr --target BRANCH [--title T] [--body B] [--draft]
+  OPTIONS status
+
+OPTIONS are --host H --project P --push-url U [--remote NAME]. The branch is the current one and the source
+its tip unless given; the remote (origin) names the hooks' remote and the remote-tracking ref.
 
 Before sending anything, push runs the repository's pre-push hooks the way `git push` would (gitch's author,
 secret, big file and force push checks among them). It never overwrites remote commits, never pushes to the
@@ -19,6 +24,8 @@ that the remote tree is the local one.
 GitLab writes new commits, so remote SHAs differ from local ones. Each local commit and the remote commit with
 the same tree are recorded as a pair in <git common dir>/gitch/browser-push.json; the next push continues
 from the pair of the remote branch's head. Commits that reached the remote by SSH (same SHA) work as well.
+After a push, refs/remotes/<remote>/<branch> points at the local commit with the remote's content, so ahead
+counts read as pushed; the next fetch over SSH replaces it with the remote's own commit.
 
 GITCH_BROWSER_PUSH_API=<base URL> sends the same requests over plain HTTP instead of the browser (tests).
 """
@@ -200,8 +207,8 @@ class Direct:
 
 
 class Repo:
-    def __init__(self, host, project, push_url, transport=None):
-        self.host, self.project, self.push_url = host, project, push_url
+    def __init__(self, host, project, push_url, transport=None, remote='origin'):
+        self.host, self.project, self.push_url, self.remote = host, project, push_url, remote
         self.top = git_s('rev-parse', '--show-toplevel')
         api = os.environ.get('GITCH_BROWSER_PUSH_API')
         self.t = transport or (Direct(api) if api else Chrome(host))
@@ -320,8 +327,8 @@ class Repo:
         return self.pairs['l2r'].get(local, local)
 
     def nearest_base(self, head):
-        """The newest commit of this branch the remote has: paired, or on an origin/* ref."""
-        unique = set(git_s('rev-list', head, '--not', '--remotes=origin').split())
+        """The newest commit of this branch the remote has: paired, or on a remote-tracking ref of the remote."""
+        unique = set(git_s('rev-list', head, '--not', f'--remotes={self.remote}').split())
         return next((c for c in git_s('rev-list', '--first-parent', head).split() if c in self.pairs['l2r'] or c not in unique), None)
 
     def run_hooks(self, branch, to, head, base):
@@ -330,7 +337,7 @@ class Repo:
             f.write(f'refs/heads/{branch} {head} refs/heads/{to} {base}\n')
             stdin = f.name
         try:
-            r = subprocess.run(['git', 'hook', 'run', '--ignore-missing', f'--to-stdin={stdin}', 'pre-push', '--', 'origin', self.push_url],
+            r = subprocess.run(['git', 'hook', 'run', '--ignore-missing', f'--to-stdin={stdin}', 'pre-push', '--', self.remote, self.push_url],
                                capture_output=True, cwd=self.top)
         finally:
             os.unlink(stdin)
@@ -360,12 +367,19 @@ class Repo:
         return acts
 
     # Commands
-    def push(self, to=None):
-        branch = git_s('symbolic-ref', '--short', 'HEAD')
-        to = to or branch
+    def source(self, branch=None, source=None):
+        """(local branch, commit to push): the current branch and its tip unless given."""
+        branch = branch or git_s('symbolic-ref', '--short', 'HEAD')
+        head = git_s('rev-parse', '--verify', '-q', f'{source or "refs/heads/" + branch}^{{commit}}', check=False)
+        if not head:
+            raise Fail(f'올릴 커밋 {source or branch} 이 없습니다')
+        return branch, head
+
+    def plan(self, head, to):
+        """What a push of head to the remote branch would send: (remote head or None, local base, commits).
+        Refuses everything push refuses before it sends anything."""
         if self.protected(to):
             raise Fail(f'{to} 은 기본 · 보호 브랜치라 브라우저로 올리지 않습니다 — 작업 브랜치로 올리고 MR 로 합쳐 주세요')
-        head = git_s('rev-parse', 'HEAD')
         remote = self.remote_head(to)
         if remote:
             base = self.local_of(remote)
@@ -378,15 +392,32 @@ class Repo:
             if not base:
                 raise Fail('원격에 있는 커밋이 이 브랜치에 없습니다 — 원격 브랜치 위에서 만든 브랜치만 브라우저로 올릴 수 있습니다')
         commits = git_s('rev-list', '--reverse', f'{base}..{head}').split()
-        if not commits:
-            print(f'올릴 커밋이 없습니다 — 원격 {to} 는 로컬 {base[:8]} 과 같습니다')
-            return
         if git_s('rev-list', '--merges', f'{base}..{head}'):
             raise Fail('합치기(merge) 커밋은 브라우저로 올릴 수 없습니다 — rebase 로 한 줄로 만든 뒤 올려 주세요')
+        if not remote and not self.remote_has(self.remote_of(base)):
+            raise Fail(f'원격에 {self.remote_of(base)[:8]} 이 없습니다 — {self.remote} 정보가 오래됐을 수 있습니다')
+        return remote, base, commits
+
+    def track(self, to, head):
+        """The remote-tracking ref follows the push, as after git push (with the local commit of the same content)."""
+        git('update-ref', '-m', 'gitch-browser-push', f'refs/remotes/{self.remote}/{to}', head)
+
+    def push(self, to=None, branch=None, source=None):
+        branch, head = self.source(branch, source)
+        to = to or branch
+        remote, base, commits = self.plan(head, to)
         parent = remote or self.remote_of(base)
-        if not remote and not self.remote_has(parent):
-            raise Fail(f'원격에 {parent[:8]} 이 없습니다 — origin 정보가 오래됐을 수 있습니다')
-        self.run_hooks(branch, to, head, base)
+        if commits or not remote:   # git push runs the hooks only when it sends something
+            self.run_hooks(branch, to, head, base)
+        if not commits:
+            if not remote:
+                # git push creates the branch even without new commits
+                self.call('POST', self.proj('/repository/branches'), {'branch': to, 'ref': parent})
+                print(f'✓ 원격에 {to} 를 만들었습니다 ({parent[:8]}, 새 커밋 없음)')
+            else:
+                print(f'올릴 커밋이 없습니다 — 원격 {to} 는 로컬 {base[:8]} 과 같습니다')
+            self.track(to, head)
+            return
         print(f'▸ 커밋 {len(commits)}개 → 원격 {to} ({remote[:8] + " 뒤에" if remote else "새 브랜치, " + parent[:8] + " 에서"})')
         for n, c in enumerate(commits, 1):
             name, email = git_s('log', '-1', '--format=%an%x00%ae', c).split('\0')
@@ -406,6 +437,7 @@ class Repo:
             print(f'  {n}/{len(commits)} {c[:8]} → {parent[:8]} {made.get("title", "")}')
         if not self.same_tree(parent, head):
             raise Fail(f'올렸지만 원격 {to} 의 내용이 로컬과 다릅니다 — 원격 {parent[:8]} 을 확인해 주세요')
+        self.track(to, head)
         print(f'✓ 원격 {to} = {parent[:8]} · 내용이 로컬 {head[:8]} 과 같습니다')
         print(f'  https://{self.host}/{self.project}/-/tree/{urllib.parse.quote(to)}')
 
@@ -462,17 +494,53 @@ def probe(host, port):
         return 1
 
 
+def ssh_endpoint(url):
+    """(host or SSH alias, port or None, project path) of an SSH remote URL; None for any other kind."""
+    m = re.match(r'(?i)^ssh://(?:[^@/]+@)?(\[[^\]]+\]|[^:/]+)(?::(\d+))?/(.+)$', url)
+    if m:
+        host, port, path = m.groups()
+    else:
+        m = re.match(r'^(?:[^@/:]+@)?([^:/]+):(.+)$', url)
+        if not m or '://' in url:
+            return None
+        (host, path), port = m.groups(), None
+    host = host.strip('[]')
+    if host.startswith('-'):
+        return None
+    return host, port, re.sub(r'\.git$', '', path.strip('/'))
+
+
+def route(url):
+    """Where an SSH remote URL really goes (ssh -G resolves aliases), and whether that port answers."""
+    e = ssh_endpoint(url)
+    if not e:
+        raise Fail(f'{url} 은 SSH 주소가 아닙니다')
+    alias, port, project = e
+    config = os.environ.get('GITCH_BROWSER_PUSH_SSH_CONFIG')   # tests
+    r = subprocess.run(['ssh', *(['-F', config] if config else []), '-G', *(['-p', port] if port else []), alias], capture_output=True)
+    resolved = dict(line.split(' ', 1) for line in r.stdout.decode('utf-8', 'replace').splitlines() if ' ' in line)
+    host = resolved.get('hostname') or alias
+    port = int(resolved.get('port') or port or 22)
+    return {'host': host, 'port': port, 'project': project, 'open': probe(host, port) == 0}
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog='gitch-browser-push', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--host')
     ap.add_argument('--project')
     ap.add_argument('--push-url')
+    ap.add_argument('--remote', default='origin')
     sub = ap.add_subparsers(dest='cmd', required=True)
     pr = sub.add_parser('probe')
     pr.add_argument('probe_host')
     pr.add_argument('probe_port')
-    p = sub.add_parser('push')
-    p.add_argument('--to')
+    ro = sub.add_parser('route')
+    ro.add_argument('url')
+    for name in ('push', 'plan'):
+        p = sub.add_parser(name)
+        p.add_argument('--to')
+        p.add_argument('--branch')
+        p.add_argument('--source')
     m = sub.add_parser('mr')
     m.add_argument('--title', default='')
     m.add_argument('--body', default='')
@@ -482,12 +550,23 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.cmd == 'probe':
         return probe(a.probe_host, a.probe_port)
+    if a.cmd == 'route':
+        try:
+            print(json.dumps(route(a.url)))
+        except Fail as e:
+            print(f'✘ {e}', file=sys.stderr)
+            return 1
+        return 0
     if not (a.host and a.project and a.push_url):
         ap.error('--host, --project and --push-url are required')
     try:
-        repo = Repo(a.host, a.project, a.push_url)
+        repo = Repo(a.host, a.project, a.push_url, remote=a.remote)
         if a.cmd == 'push':
-            repo.push(a.to)
+            repo.push(a.to, a.branch, a.source)
+        elif a.cmd == 'plan':
+            branch, head = repo.source(a.branch, a.source)
+            remote, base, commits = repo.plan(head, a.to or branch)
+            print(json.dumps({'remote': remote, 'base': base, 'commits': len(commits)}))
         elif a.cmd == 'mr':
             repo.mr(a.title, a.body, a.target, a.draft)
         else:

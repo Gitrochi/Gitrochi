@@ -2368,3 +2368,8 @@
 "This public key is already registered with %@." = "Esta clave pública ya está registrada en %@.";
 "The saved GitHub token can't add SSH keys (it needs the write:public_key scope). Copy the public key below and add it in GitHub's SSH key settings." = "El token de GitHub guardado no puede añadir claves SSH (necesita el permiso write:public_key). Copia la clave pública de abajo y añádela en los ajustes de claves SSH de GitHub.";
 "The saved GitLab token can't add SSH keys (it needs the api scope). Copy the public key below and add it in GitLab's SSH key settings." = "El token de GitLab guardado no puede añadir claves SSH (necesita el permiso api). Copia la clave pública de abajo y añádela en los ajustes de claves SSH de GitLab.";
+"SSH to %@ doesn't answer, so this push goes through the GitLab tab in Google Chrome where you're signed in. GitLab writes the commits again, so their remote SHAs differ from yours." = "SSH a %@ no responde, así que este push se hace a través de la pestaña de GitLab en Google Chrome donde has iniciado sesión. GitLab vuelve a escribir los commits, por lo que sus SHA remotos difieren de los tuyos.";
+"Pushing through the browser…" = "Haciendo push a través del navegador…";
+"Force push isn't available through the browser. Push without force once SSH answers again." = "El push forzado no está disponible a través del navegador. Haz push sin forzar o cuando SSH vuelva a responder.";
+"Couldn't find gitch-browser-push inside Gitrochi." = "No se encontró gitch-browser-push dentro de Gitrochi.";
+"Google Chrome sign-in" = "Sesión de Google Chrome";

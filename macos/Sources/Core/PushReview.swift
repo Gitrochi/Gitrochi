@@ -28,6 +28,10 @@ struct PushReviewPlan {
     let fileCount: Int
     let fileScope: String
     let comparisonBase: String?
+    /// Set when the server's SSH port does not answer: the push goes through the signed-in browser instead
+    var browser: BrowserPushRoute? = nil
+    /// The remote branch's own head in browser mode (GitLab writes new SHAs; destinationOID is its local twin)
+    var browserRemoteOID: String? = nil
 
     var displayURL: String { PushReview.displayURL(pushURL) }
     var arguments: [String] {
@@ -35,6 +39,27 @@ struct PushReviewPlan {
             + (force ? ["--force-with-lease=\(destination):\(destinationOID ?? "")"] : [])
             + [remote, "\(sourceOID):\(destination)"]
     }
+    /// gitch-browser-push arguments that send exactly the reviewed source to the reviewed destination
+    func browserArguments(_ route: BrowserPushRoute) -> [String] {
+        ["--host", route.host, "--project", route.project, "--push-url", pushURL, "--remote", remote,
+         "push", "--branch", branch, "--source", sourceOID, "--to", String(destination.dropFirst("refs/heads/".count))]
+    }
+}
+
+/// `gitch-browser-push route <url>`: where an SSH remote URL really goes (after ssh -G) and whether that port answers
+struct BrowserPushRoute: Decodable, Equatable {
+    let host: String
+    let port: Int
+    let project: String
+    let open: Bool
+    var endpoint: String { host + ":" + String(port) }
+}
+
+/// `gitch-browser-push plan`: the remote head (nil for a new branch), its local twin or the branch's base, and the commits to send
+struct BrowserPushPlan: Decodable, Equatable {
+    let remote: String?
+    let base: String
+    let commits: Int
 }
 
 /// Git 의 기본 push 설정 중 단일 브랜치 목적지만 정확하게 풀어낸다.
@@ -52,6 +77,14 @@ enum PushReview {
             result[String(entry[..<at]), default: []].append(String(entry[entry.index(after: at)...]))
         }
         return result
+    }
+
+    /// scp-like `user@host:path` or `ssh://` — the URLs whose SSH port can be blocked while HTTPS gets out
+    static func isSSH(_ url: String) -> Bool {
+        if url.lowercased().hasPrefix("ssh://") { return true }
+        guard !url.contains("://"), let colon = url.firstIndex(of: ":") else { return false }
+        let host = url[..<colon]
+        return !host.isEmpty && !host.contains("/")
     }
 
     static func displayURL(_ value: String) -> String {

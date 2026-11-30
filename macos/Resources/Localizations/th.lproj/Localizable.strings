@@ -2327,3 +2327,8 @@
 "This public key is already registered with %@." = "พับลิกคีย์นี้ลงทะเบียนกับ %@ อยู่แล้ว";
 "The saved GitHub token can't add SSH keys (it needs the write:public_key scope). Copy the public key below and add it in GitHub's SSH key settings." = "โทเค็น GitHub ที่บันทึกไว้เพิ่มคีย์ SSH ไม่ได้ (ต้องมีสิทธิ์ write:public_key) คัดลอกพับลิกคีย์ด้านล่างแล้วเพิ่มในการตั้งค่าคีย์ SSH ของ GitHub";
 "The saved GitLab token can't add SSH keys (it needs the api scope). Copy the public key below and add it in GitLab's SSH key settings." = "โทเค็น GitLab ที่บันทึกไว้เพิ่มคีย์ SSH ไม่ได้ (ต้องมีสิทธิ์ api) คัดลอกพับลิกคีย์ด้านล่างแล้วเพิ่มในการตั้งค่าคีย์ SSH ของ GitLab";
+"SSH to %@ doesn't answer, so this push goes through the GitLab tab in Google Chrome where you're signed in. GitLab writes the commits again, so their remote SHAs differ from yours." = "SSH ไปยัง %@ ไม่ตอบสนอง การพุชนี้จึงผ่านแท็บ GitLab ใน Google Chrome ที่คุณลงชื่อเข้าใช้ไว้ GitLab จะเขียนคอมมิตใหม่ SHA ฝั่งรีโมตจึงต่างจากของคุณ";
+"Pushing through the browser…" = "กำลังพุชผ่านเบราว์เซอร์…";
+"Force push isn't available through the browser. Push without force once SSH answers again." = "ไม่สามารถบังคับพุชผ่านเบราว์เซอร์ได้ ให้พุชแบบไม่บังคับ หรือรอจนกว่า SSH จะตอบสนองอีกครั้ง";
+"Couldn't find gitch-browser-push inside Gitrochi." = "ไม่พบ gitch-browser-push ใน Gitrochi";
+"Google Chrome sign-in" = "การลงชื่อเข้าใช้ Google Chrome";
