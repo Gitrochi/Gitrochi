@@ -52,6 +52,7 @@ test_browser_push_refuses_what_it_cannot_do() {
   run gitch p --browser; assert_fail; assert_out "fake failure"
   mkdir -p "$HOME/Develop/alice/m" && cd "$HOME/Develop/alice/m" && mk_repo . git@github-alice:alice/m.git && seed_commit . && git switch -q -c feat
   run gitch p --browser; assert_fail; assert_out "GitLab 저장소에서만"
+  run gitch pr --browser --title t; assert_fail; assert_out "GitLab 저장소에서만"
 }
 
 test_browser_push_without_the_helper() {
@@ -97,6 +98,17 @@ test_browser_push_commit_and_push() {
   run gitch cp -m "with browser" --browser; assert_ok
   assert_out "fake push"
   [ "$(git log -1 --format=%s)" = "with browser" ] || fail "commit message: $(git log -1 --format=%s)"
+}
+
+test_browser_push_merge_request() {
+  mac_only || return 0
+  bp_setup
+  run gitch pr --title "MR 제목" --body "본문" --draft --browser; assert_ok
+  assert_out "MR: https://gitlab.example.com/grp/app/-/merge_requests/3"
+  grep -q ' push$' "$BP_LOG" || fail "push before the MR\n$(cat "$BP_LOG")"
+  grep -qx -- "--host gitlab.example.com --project grp/app --push-url git@gitlab-carol:grp/app.git mr --target main --title MR 제목 --body 본문 --draft" "$BP_LOG" \
+    || fail "MR arguments\n$(cat "$BP_LOG")"
+  [ -z "$(bp_remote_head)" ] || fail "pushed over SSH as well"
 }
 
 test_browser_push_setting_is_checked() {

@@ -3844,7 +3844,7 @@ pr_cmd() {
     ""|-*) ;;
     *) die "사용법: gitch pr [--title 제목] [--body 내용 | --body-file 파일] [--base 브랜치] [--draft] [--web]  /  gitch pr status" ;;
   esac
-  local title="" body="" bodyfile="" base="" draft="" web="" br
+  local title="" body="" bodyfile="" base="" draft="" web="" browser="" br
   while [ $# -gt 0 ]; do
     case "$1" in
       -t|--title) shift; title="$1" ;;
@@ -3856,6 +3856,7 @@ pr_cmd() {
       --base=*) base="${1#--base=}" ;;
       -d|--draft) draft=1 ;;
       -w|--web) web=1 ;;
+      --browser) browser=1 ;;
       *) die "알 수 없는 옵션: $1" ;;
     esac
     shift
@@ -3868,8 +3869,9 @@ pr_cmd() {
   pr_target "$br"
   [ -z "$base" ] && base=$(default_branch "$PT_BASE_REMOTE")
   [ "$br" = "$base" ] && [ "$PT_BASE_REMOTE" = origin ] && die "기본 브랜치($base)에서는 PR/MR 을 만들 수 없습니다. 새 브랜치에서 작업하세요: gitch b 작업브랜치"
+  [ -n "$browser" ] && [ "$R_HOST" = github.com ] && die "--browser 는 GitLab 저장소에서만 씁니다."
   if [ "$R_HOST" = github.com ]; then pr_github "$br" "$base" "$title" "$body" "$draft" "$web"
-  else pr_gitlab "$br" "$base" "$title" "$body" "$draft" "$web"; fi
+  else pr_gitlab "$br" "$base" "$title" "$body" "$draft" "$web" "$browser"; fi
 }
 
 pr_github() {   # $1 브랜치 $2 base $3 제목 $4 본문 $5 draft $6 web
@@ -3897,13 +3899,27 @@ pr_github() {   # $1 브랜치 $2 base $3 제목 $4 본문 $5 draft $6 web
   return 1
 }
 
-pr_gitlab() {   # push 옵션으로 MR 생성 (토큰/glab 불필요)
-  local br="$1" base="$2" title="$3" body="$4" draft="$5" web="$6" weburl newurl out rc url
+pr_gitlab() {   # push 옵션으로 MR 생성 (토큰/glab 불필요) — $7 --browser 면 로그인된 브라우저로
+  local br="$1" base="$2" title="$3" body="$4" draft="$5" web="$6" browser="$7" weburl newurl out rc url
   weburl="https://$R_HOST/$PT_REPO"
   newurl="$weburl/-/merge_requests/new?merge_request%5Bsource_branch%5D=$(urlenc "$br")&merge_request%5Btarget_branch%5D=$(urlenc "$base")"
   if [ -n "$web" ]; then say "$newurl"; open_url "$newurl"; return 0; fi
   if [ "$PT_BASE_REMOTE" != origin ]; then
+    [ -n "$browser" ] && die "포크에서 원본으로 가는 MR 은 브라우저로 올리기로 만들지 않습니다. 웹에서 만드세요: $newurl"
     say "포크에서 원본으로 가는 MR 은 웹에서 만드세요: $newurl"; return 0
+  fi
+  if browser_push_wanted "$browser"; then
+    browser_push_run push || return 1
+    local mr=(mr --target "$base")
+    [ -n "$title" ] && mr+=(--title "$(oneline "$title")")
+    [ -n "$body" ] && mr+=(--body "$body")
+    [ -n "$draft" ] && mr+=(--draft)
+    out=$(browser_push_run "${mr[@]}" 2>&1); rc=$?
+    url=$(printf '%s\n' "$out" | grep -oE 'https?://[^ ]+/-/merge_requests/[0-9]+' | tail -1)
+    if [ $rc -ne 0 ]; then printf '%s\n' "$out" >&2; err "MR 을 만들지 못했습니다. 웹에서 만들기: $newurl"; return 1; fi
+    ok "MR: ${url:-$newurl}"
+    [ -n "$url" ] && log_action pr "url=$url" "account=$R_ACC" "via=browser"
+    return 0
   fi
   if has_upstream && [ "$(git rev-list --count '@{u}..HEAD' 2>/dev/null)" = 0 ]; then
     say "push 할 새 커밋이 없어서 push 옵션으로는 MR 을 만들 수 없습니다."
@@ -21617,7 +21633,7 @@ completion_candidates() {   # _complete -- 이후: 실행 파일 이름을 뺀 �
         protect) printf '%s\n' --rm --list ;;
         migrate) printf '%s\n' --force ;;
         ai) printf '%s\n' --print --skill --remove --mcp --no-mcp ;;
-        pr|mr) printf '%s\n' --title --body --body-file --base --draft --web --json; [ "${words[1]:-}" != list ] || printf '%s\n' --state --limit ;;
+        pr|mr) printf '%s\n' --title --body --body-file --base --draft --web --browser --json; [ "${words[1]:-}" != list ] || printf '%s\n' --state --limit ;;
         issue) printf '%s\n' --help --json --state --limit --label --assignee ;;
         workspace|ws) printf '%s\n' --help --json --dry-run ;;
         work|w) printf '%s\n' --help --json --dry-run --work --workspace --repo --branch --base --delete-branch --yes -m -F -a --title --body --body-file --draft --web ;;
@@ -22817,7 +22833,7 @@ gitch git diff --stat' ;;
 gitch wt list --json' ;;
 
     pr) H_GROUP='pr'; H_TIER='main'; H_ALIAS='mr'
-      H_USAGE='gitch pr [create] --title 제목 [--body 내용 | --body-file 파일] [--base 브랜치] [--draft] [--web]
+      H_USAGE='gitch pr [create] --title 제목 [--body 내용 | --body-file 파일] [--base 브랜치] [--draft] [--web] [--browser]
 gitch pr status [--json]
 gitch pr list [--state open|closed|merged|all] [--limit 1..100] [--json]'
       H_DESC='GitHub PR / GitLab MR 을 만들고, 지금 브랜치의 PR 상태와 PR 목록을 본다.'
@@ -22829,6 +22845,7 @@ gitch pr list [--state open|closed|merged|all] [--limit 1..100] [--json]'
   -B, --base 브랜치       합칠 대상 브랜치 (기본: 기본 브랜치)
   -d, --draft             초안으로 만들기
   -w, --web               브라우저에서 만들기
+  --browser               GitLab: SSH 포트가 막혔을 때 로그인된 브라우저로 올리고 MR 을 만들기 (gitch p --browser)
   status, view [--json]   지금 브랜치의 PR 상태 · 리뷰
   list                    PR 목록 (읽기 전용)'
       H_WRITES='create 는 원격에 PR/MR 생성 (필요하면 먼저 push) · status/list 는 읽기 전용'; H_NET='GitHub (gh) · GitLab 사용'
