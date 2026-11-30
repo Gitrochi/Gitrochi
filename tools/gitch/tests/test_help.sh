@@ -363,7 +363,7 @@ test_help_completion_ci_and_flow_subcommands() {
 }
 
 test_help_completion_options_of_confirming_commands() {
-  run gitch _complete -- p --; assert_ok; assert_eq "$OUT" $'--dry-run\n--force\n--help\n--tags\n--yes'
+  run gitch _complete -- p --; assert_ok; assert_eq "$OUT" $'--browser\n--dry-run\n--force\n--help\n--tags\n--yes'
   run gitch _complete -- push --f; assert_ok; assert_eq "$OUT" --force
   run gitch _complete -- rescue 1 --; assert_ok; assert_eq "$OUT" $'--branch\n--help\n--restore\n--yes'
   run gitch _complete -- prune --; assert_ok; assert_eq "$OUT" $'--gone\n--help\n--yes'

@@ -276,6 +276,7 @@ jobs:
         run: |
           python tools/gitch/tests/test_scip.py
           python tools/gitch/tests/test_watch.py
+          python tools/gitch/tests/test_browser_push.py
 
       # 정적 검사(경고 이상) — 로컬과 같은 최신 shellcheck. 테스트가 실패해도 따로 결과를 보인다
       - name: shellcheck

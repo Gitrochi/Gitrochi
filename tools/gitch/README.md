@@ -137,6 +137,7 @@ gitch preflight            # 커밋/push 전 한 번에 점검 (PREFLIGHT=OK|WAR
 gitch ck                   # 바뀐 파일 / push 안 한 커밋 / 받을 커밋 / 진행 중 rebase 등
 gitch c -m "제목" -m "본문"  # 커밋 (-a 전부, -F 파일, --trailer "키: 값")
 gitch p                    # push (--force 는 확인 후 --force-with-lease)
+gitch p --browser          # GitLab over HTTPS through the signed-in browser when its SSH port is blocked (macOS)
 gitch cp -a -m "..."       # 커밋 + push
 gitch pl                   # pull --rebase --autostash
 gitch up                   # 기본 브랜치 최신을 지금 브랜치에 (push 전 rebase, push 후 merge)
@@ -621,6 +622,7 @@ git config 형식이다. `gitch config set|add|unset <키> <값>` 으로 바꾸�
 	maxFileMB = 50
 	warnFileMB = 10
 	sshStrict = false       # true 면 별칭 없는 github.com 등은 SSH 키 인증 안 함 (공개 저장소 SSH clone 도 막힘)
+	browserPush = off       # auto: push through the browser whenever a GitLab server's SSH port does not answer (macOS)
 [ui]
 	logo = true             # CLI의 작은 두 눈. 생략하면 true; gitch logo on|off 또는 앱 설정 > CLI로 변경
 [account "alice"]
@@ -651,6 +653,16 @@ git config 형식이다. `gitch config set|add|unset <키> <값>` 으로 바꾸�
 - GitLab MR 은 push 옵션(`-o merge_request.create`)으로 만든다. 토큰이나 glab 이 필요 없다 (새 커밋이 있어야 함, 설명은 한 줄로 합쳐짐).
 - 새 저장소 올리기: `gitch publish [이름] [--public] [--description 설명]` — GitHub 은 그 계정 토큰으로 저장소를 만들고, GitLab 은 push 하면 비공개 프로젝트가 생긴다.
 
+## Pushing through the browser (`gitch p --browser`)
+
+Some networks let HTTPS through but block a GitLab server's SSH port. `gitch p --browser`, `gitch cp … --browser` and `gitch pr … --browser` then push without SSH: the bundled `gitch-browser-push` replays each new commit through the GitLab REST API from a Google Chrome tab on that server, signed in as you. It sends same-origin requests with your browser session; no token is created, read or stored.
+
+- macOS with Google Chrome only, from the gitch inside the Gitrochi app (AppleScript drives Chrome; the standalone CLI and Windows do not ship the helper). Turn on Chrome's **View › Developer › Allow JavaScript from Apple Events** once, and sign in to the GitLab server in Chrome. gitch opens its own background tab (`https://<server>/?gitch-browser-push`) and never uses your other tabs.
+- The same checks as a push: the repository's pre-push hooks run first with the input `git push` would give them (gitch's author, secret, big file and force push checks).
+- It only adds commits: no force push, no tags, no merge commits, symbolic links or submodules, and never to the default or a protected branch — push a branch and open a merge request (`gitch pr --browser` pushes, then creates it). Afterwards it checks that the remote tree is the local one.
+- GitLab writes the commits, so their SHAs differ from yours. gitch records which local commit matches which remote one (`.git/gitch/browser-push.json`) and continues from there next time; commits that reached the server by SSH work too. To take work that others pushed, you still need `gitch pl` over SSH.
+- `gitch config set gitch.browserPush auto` switches over by itself whenever the server's SSH port does not answer (a three-second check); SSH stays the way when it works. Without it, a push that fails because the port is blocked says so and suggests `--browser`.
+
 ## 파일 위치
 
 | 파일 | 내용 |
@@ -678,6 +690,7 @@ tools/gitch/tests/run.sh             # 전체 (실제 ~/.gitconfig, ~/.ssh, ~/.c
 tools/gitch/tests/run.sh -k guard    # 이름에 guard 가 들어간 테스트만
 tools/gitch/tests/run.sh --shard 1/4 # 넷으로 나눈 것 중 첫째 (나눠서 동시에 돌릴 때)
 shellcheck -s bash -S warning tools/gitch/gitch tools/gitch/install.sh
+python3 tools/gitch/tests/test_browser_push.py  # gitch-browser-push against a fake GitLab (no browser, no network)
 tools/gitch-swift-index/tests/run.sh # Xcode 인덱스 도우미: 예제를 swift build 해서 쌍 · gitch graph files 확인 (30초쯤)
 (cd tools/gitch-flow && cargo build) # the flow tests (test_flow.sh, the installer's engine tests) need a built engine (skipped without one)
 ```
