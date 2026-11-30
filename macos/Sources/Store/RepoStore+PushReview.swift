@@ -54,34 +54,53 @@ extension RepoStore {
         let pushURL = urls[0]
         let target = Hosting.target(remotes: [resolved.remote], urls: [resolved.remote: pushURL], gitlabHosts: AccountStore.shared.accounts.map(\.host), sshAliases: AccountStore.shared.sshHostAliases)
         let env = AccountStore.shared.gitEnvironment(target: target, repoPath: repo.path)
-        let refs = try await Git.run(["ls-remote", "--refs", "--", pushURL, resolved.destination], in: repo, env: env)
-        let destinationOID = refs.output.split(whereSeparator: \.isWhitespace).first.map(String.init)
-        if let destinationOID {
-            guard destinationOID.range(of: "^[a-fA-F0-9]{40,64}$", options: .regularExpression) != nil else {
-                throw PushReview.Failure(message: "The remote branch could not be read. Refresh and review the push again.")
-            }
-            let object = try await Git.raw(["cat-file", "-e", destinationOID + "^{commit}"], in: repo)
-            guard object.status == 0 else { throw PushReview.Failure(message: "Fetch this remote first so the outgoing commits and files can be reviewed accurately.") }
+        // A network that lets HTTPS out but not the server's SSH port: review and push through the signed-in browser
+        var browser: BrowserPushRoute?
+        if target?.provider == .gitlab, PushReview.isSSH(pushURL), let route = await BrowserPush.route(pushURL: pushURL, in: repo), !route.open {
+            guard !force else { throw PushReview.Failure(message: "Force push isn't available through the browser. Push without force once SSH answers again.") }
+            browser = route
         }
-        var range = destinationOID.map { [$0 + ".." + sourceOID] } ?? [sourceOID]
-        var comparisonBase = destinationOID
+        var destinationOID: String?
+        var range: [String]
+        var comparisonBase: String?
         var observedHeads: [String] = []
-        if destinationOID == nil {
-            let allRefs = try await Git.run(["ls-remote", "--symref", "--", pushURL, "HEAD", "refs/heads/*"], in: repo, env: env)
-            let rows = allRefs.output.split(separator: "\n").map { $0.split(whereSeparator: \.isWhitespace).map(String.init) }
-            func isOID(_ value: String) -> Bool { value.range(of: "^[a-fA-F0-9]{40,64}$", options: .regularExpression) != nil }
-            observedHeads = Array(Set(rows.filter { $0.count == 2 && isOID($0[0]) && $0[1].hasPrefix("refs/heads/") }.map { $0[0] })).sorted()
-            let defaultOID = rows.first { $0.count == 2 && isOID($0[0]) && $0[1] == "HEAD" }?.first
-            if !observedHeads.isEmpty {
-                let objects = try await Git.run(["cat-file", "--batch-check"], in: repo, input: observedHeads.joined(separator: "\n") + "\n")
-                let objectRows = objects.output.split(separator: "\n")
-                guard objectRows.count == observedHeads.count, objectRows.allSatisfy({ $0.range(of: "^[a-fA-F0-9]{40,64} commit [0-9]+$", options: .regularExpression) != nil }) else {
-                    throw PushReview.Failure(message: "Fetch this remote first so the outgoing commits and files can be reviewed accurately.")
+        var browserRemoteOID: String?
+        if let browser {
+            let planned = try await BrowserPush.plan(browser, pushURL: pushURL, remote: resolved.remote, branch: branch, source: sourceOID,
+                                                     destination: resolved.destination, in: repo, env: env)
+            destinationOID = planned.remote == nil ? nil : planned.base
+            browserRemoteOID = planned.remote
+            range = [planned.base + ".." + sourceOID]
+            comparisonBase = planned.base
+        } else {
+            let refs = try await Git.run(["ls-remote", "--refs", "--", pushURL, resolved.destination], in: repo, env: env)
+            destinationOID = refs.output.split(whereSeparator: \.isWhitespace).first.map(String.init)
+            if let destinationOID {
+                guard destinationOID.range(of: "^[a-fA-F0-9]{40,64}$", options: .regularExpression) != nil else {
+                    throw PushReview.Failure(message: "The remote branch could not be read. Refresh and review the push again.")
                 }
-                range = [sourceOID, "--not"] + observedHeads
-                let reference = defaultOID.flatMap { observedHeads.contains($0) ? $0 : nil } ?? observedHeads[0]
-                let base = try await Git.run(["merge-base", sourceOID, reference], in: repo, ok: [0, 1])
-                comparisonBase = base.output.trimmed.isEmpty ? nil : base.output.trimmed
+                let object = try await Git.raw(["cat-file", "-e", destinationOID + "^{commit}"], in: repo)
+                guard object.status == 0 else { throw PushReview.Failure(message: "Fetch this remote first so the outgoing commits and files can be reviewed accurately.") }
+            }
+            range = destinationOID.map { [$0 + ".." + sourceOID] } ?? [sourceOID]
+            comparisonBase = destinationOID
+            if destinationOID == nil {
+                let allRefs = try await Git.run(["ls-remote", "--symref", "--", pushURL, "HEAD", "refs/heads/*"], in: repo, env: env)
+                let rows = allRefs.output.split(separator: "\n").map { $0.split(whereSeparator: \.isWhitespace).map(String.init) }
+                func isOID(_ value: String) -> Bool { value.range(of: "^[a-fA-F0-9]{40,64}$", options: .regularExpression) != nil }
+                observedHeads = Array(Set(rows.filter { $0.count == 2 && isOID($0[0]) && $0[1].hasPrefix("refs/heads/") }.map { $0[0] })).sorted()
+                let defaultOID = rows.first { $0.count == 2 && isOID($0[0]) && $0[1] == "HEAD" }?.first
+                if !observedHeads.isEmpty {
+                    let objects = try await Git.run(["cat-file", "--batch-check"], in: repo, input: observedHeads.joined(separator: "\n") + "\n")
+                    let objectRows = objects.output.split(separator: "\n")
+                    guard objectRows.count == observedHeads.count, objectRows.allSatisfy({ $0.range(of: "^[a-fA-F0-9]{40,64} commit [0-9]+$", options: .regularExpression) != nil }) else {
+                        throw PushReview.Failure(message: "Fetch this remote first so the outgoing commits and files can be reviewed accurately.")
+                    }
+                    range = [sourceOID, "--not"] + observedHeads
+                    let reference = defaultOID.flatMap { observedHeads.contains($0) ? $0 : nil } ?? observedHeads[0]
+                    let base = try await Git.run(["merge-base", sourceOID, reference], in: repo, ok: [0, 1])
+                    comparisonBase = base.output.trimmed.isEmpty ? nil : base.output.trimmed
+                }
             }
         }
         let commitRange = range
@@ -92,9 +111,9 @@ extension RepoStore {
         let (log, count, names) = try await (logOutput, countOutput, fileOutput)
         let connected = target.flatMap { AccountStore.shared.account(for: $0, repoPath: repo.path) }
         let account = status?.lockedAccount ?? connected?.username ?? status?.pushAccount ?? status?.account ?? String(localized: "System Git credentials")
-        let credentialAccount = connected?.username ?? String(localized: "System Git credentials")
+        let credentialAccount = browser != nil ? String(localized: "Google Chrome sign-in") : connected?.username ?? String(localized: "System Git credentials")
         let author = [config["user.name"]?.last, config["user.email"]?.last.map { "<" + $0 + ">" }].compactMap { $0 }.joined(separator: " ")
-        let stampParts: [Any] = [PushReview.configStamp(config), sourceOID, resolved.remote, resolved.destination, pushURL, destinationOID ?? "", account, credentialAccount, author, AccountStore.shared.revision, remoteOverride ?? "", observedHeads, comparisonBase ?? ""]
+        let stampParts: [Any] = [PushReview.configStamp(config), sourceOID, resolved.remote, resolved.destination, pushURL, destinationOID ?? "", account, credentialAccount, author, AccountStore.shared.revision, remoteOverride ?? "", observedHeads, comparisonBase ?? "", browser?.endpoint ?? "", browser?.project ?? "", browserRemoteOID ?? ""]
         let stamp = String(decoding: try JSONSerialization.data(withJSONObject: stampParts), as: UTF8.self)
         let commits = log.split(separator: "\n").compactMap { line -> PushReviewPlan.Commit? in
             let parts = line.components(separatedBy: "\u{1f}")
@@ -105,7 +124,31 @@ extension RepoStore {
         return PushReviewPlan(repo: repo, branch: branch, sourceOID: sourceOID, remote: resolved.remote, destination: resolved.destination,
                               pushURL: pushURL, destinationOID: destinationOID, force: force, setUpstream: resolved.setUpstream, stamp: stamp,
                               author: author.isEmpty ? String(localized: "Not configured") : author, account: account, credentialAccount: credentialAccount,
-                              commits: commits, commitCount: Int(count.trimmed) ?? 0, files: Array(files.prefix(500)), fileCount: files.count, fileScope: comparisonBase == nil ? "snapshot" : "changes", comparisonBase: comparisonBase)
+                              commits: commits, commitCount: Int(count.trimmed) ?? 0, files: Array(files.prefix(500)), fileCount: files.count, fileScope: comparisonBase == nil ? "snapshot" : "changes", comparisonBase: comparisonBase,
+                              browser: browser, browserRemoteOID: browserRemoteOID)
+    }
+
+    /// The browser counterpart of run(_:_:) for the reviewed push: one helper run, then the repository read again.
+    private func runBrowserPush(_ arguments: [String], env: [String: String]) async -> Bool {
+        guard let url, busy == nil else { return false }
+        let generation = pushReviewGeneration
+        func active() -> Bool { self.url == url && pushReviewGeneration == generation }
+        operationNotice = nil
+        busy = String(localized: "Pushing through the browser…")
+        defer { if active() { busy = nil } }
+        do {
+            try await BrowserPush.push(arguments, in: url, env: env)
+            guard active() else { return false }
+            await reload()
+            guard active() else { return false }
+            operationNotice = String(localized: "Operation completed")
+            return true
+        } catch {
+            guard active() else { return false }
+            pushReviewError = PushReview.displayURL(describe(error))
+            await reload(quiet: true)
+            return false
+        }
     }
 
     @discardableResult
@@ -131,7 +174,9 @@ extension RepoStore {
             }
             let target = Hosting.target(remotes: [plan.remote], urls: [plan.remote: plan.pushURL], gitlabHosts: AccountStore.shared.accounts.map(\.host), sshAliases: AccountStore.shared.sshHostAliases)
             let env = AccountStore.shared.gitEnvironment(target: target, repoPath: plan.repo.path)
-            let success = await run(String(localized: "Pushing…"), fresh.arguments, network: true, env: env)
+            let success: Bool
+            if let route = fresh.browser { success = await runBrowserPush(fresh.browserArguments(route), env: env) }
+            else { success = await run(String(localized: "Pushing…"), fresh.arguments, network: true, env: env) }
             guard active() else { return false }
             guard success else {
                 pushReviewError = pushReviewError ?? errorMessage.map(PushReview.displayURL)

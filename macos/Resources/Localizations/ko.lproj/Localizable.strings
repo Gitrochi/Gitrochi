@@ -4065,3 +4065,8 @@
 "This public key is already registered with %@." = "이 공개키는 이미 %@에 등록되어 있습니다.";
 "The saved GitHub token can't add SSH keys (it needs the write:public_key scope). Copy the public key below and add it in GitHub's SSH key settings." = "저장된 GitHub 토큰으로는 SSH 키를 추가할 수 없습니다(write:public_key 권한 필요). 아래 공개키를 복사해 GitHub의 SSH 키 설정에 추가하세요.";
 "The saved GitLab token can't add SSH keys (it needs the api scope). Copy the public key below and add it in GitLab's SSH key settings." = "저장된 GitLab 토큰으로는 SSH 키를 추가할 수 없습니다(api 권한 필요). 아래 공개키를 복사해 GitLab의 SSH 키 설정에 추가하세요.";
+"SSH to %@ doesn't answer, so this push goes through the GitLab tab in Google Chrome where you're signed in. GitLab writes the commits again, so their remote SHAs differ from yours." = "SSH(%@)가 응답하지 않아, 로그인된 Google Chrome 의 GitLab 탭으로 push 합니다. GitLab 이 커밋을 다시 만들기 때문에 원격 SHA 는 로컬과 다릅니다.";
+"Pushing through the browser…" = "브라우저로 push 하는 중…";
+"Force push isn't available through the browser. Push without force once SSH answers again." = "브라우저로는 강제 push 를 할 수 없습니다. 강제 없이 push 하거나, SSH 가 다시 응답할 때 하세요.";
+"Couldn't find gitch-browser-push inside Gitrochi." = "Gitrochi 안에서 gitch-browser-push 를 찾지 못했습니다.";
+"Google Chrome sign-in" = "Google Chrome 로그인";

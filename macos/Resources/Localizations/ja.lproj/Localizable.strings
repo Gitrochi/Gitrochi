@@ -2995,3 +2995,8 @@
 "This public key is already registered with %@." = "この公開鍵はすでに%@に登録されています。";
 "The saved GitHub token can't add SSH keys (it needs the write:public_key scope). Copy the public key below and add it in GitHub's SSH key settings." = "保存済みのGitHubトークンではSSHキーを追加できません（write:public_key スコープが必要）。下の公開鍵をコピーして、GitHubのSSHキー設定に追加してください。";
 "The saved GitLab token can't add SSH keys (it needs the api scope). Copy the public key below and add it in GitLab's SSH key settings." = "保存済みのGitLabトークンではSSHキーを追加できません（api スコープが必要）。下の公開鍵をコピーして、GitLabのSSHキー設定に追加してください。";
+"SSH to %@ doesn't answer, so this push goes through the GitLab tab in Google Chrome where you're signed in. GitLab writes the commits again, so their remote SHAs differ from yours." = "SSH（%@）が応答しないため、サインイン済みの Google Chrome の GitLab タブ経由でプッシュします。GitLab がコミットを作り直すため、リモートの SHA はローカルと異なります。";
+"Pushing through the browser…" = "ブラウザ経由でプッシュしています…";
+"Force push isn't available through the browser. Push without force once SSH answers again." = "ブラウザ経由では強制プッシュできません。強制せずにプッシュするか、SSH が応答するようになってから行ってください。";
+"Couldn't find gitch-browser-push inside Gitrochi." = "Gitrochi 内に gitch-browser-push が見つかりませんでした。";
+"Google Chrome sign-in" = "Google Chrome のサインイン";

@@ -2318,3 +2318,8 @@
 "This public key is already registered with %@." = "Ez a nyilvános kulcs már regisztrálva van itt: %@.";
 "The saved GitHub token can't add SSH keys (it needs the write:public_key scope). Copy the public key below and add it in GitHub's SSH key settings." = "A mentett GitHub-token nem tud SSH-kulcsot hozzáadni (write:public_key jogosultság kell). Másold ki az alábbi nyilvános kulcsot, és add hozzá a GitHub SSH-kulcs beállításaiban.";
 "The saved GitLab token can't add SSH keys (it needs the api scope). Copy the public key below and add it in GitLab's SSH key settings." = "A mentett GitLab-token nem tud SSH-kulcsot hozzáadni (api jogosultság kell). Másold ki az alábbi nyilvános kulcsot, és add hozzá a GitLab SSH-kulcs beállításaiban.";
+"SSH to %@ doesn't answer, so this push goes through the GitLab tab in Google Chrome where you're signed in. GitLab writes the commits again, so their remote SHAs differ from yours." = "Az SSH (%@) nem válaszol, ezért ez a push a Google Chrome azon GitLab-lapján keresztül megy, ahol be vagy jelentkezve. A GitLab újraírja a commitokat, így a távoli SHA-k eltérnek a tieidtől.";
+"Pushing through the browser…" = "Push a böngészőn keresztül…";
+"Force push isn't available through the browser. Push without force once SSH answers again." = "A kényszerített push a böngészőn keresztül nem érhető el. Pusholj kényszerítés nélkül, vagy amikor az SSH újra válaszol.";
+"Couldn't find gitch-browser-push inside Gitrochi." = "A gitch-browser-push nem található a Gitrochiben.";
+"Google Chrome sign-in" = "Google Chrome-bejelentkezés";
