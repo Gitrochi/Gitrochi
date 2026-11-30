@@ -24,6 +24,8 @@ that the remote tree is the local one.
 GitLab writes new commits, so remote SHAs differ from local ones. Each local commit and the remote commit with
 the same tree are recorded as a pair in <git common dir>/gitch/browser-push.json; the next push continues
 from the pair of the remote branch's head. Commits that reached the remote by SSH (same SHA) work as well.
+After a push, refs/remotes/<remote>/<branch> points at the local commit with the remote's content, so ahead
+counts read as pushed; the next fetch over SSH replaces it with the remote's own commit.
 
 GITCH_BROWSER_PUSH_API=<base URL> sends the same requests over plain HTTP instead of the browser (tests).
 """
@@ -396,6 +398,10 @@ class Repo:
             raise Fail(f'원격에 {self.remote_of(base)[:8]} 이 없습니다 — {self.remote} 정보가 오래됐을 수 있습니다')
         return remote, base, commits
 
+    def track(self, to, head):
+        """The remote-tracking ref follows the push, as after git push (with the local commit of the same content)."""
+        git('update-ref', '-m', 'gitch-browser-push', f'refs/remotes/{self.remote}/{to}', head)
+
     def push(self, to=None, branch=None, source=None):
         branch, head = self.source(branch, source)
         to = to or branch
@@ -410,6 +416,7 @@ class Repo:
                 print(f'✓ 원격에 {to} 를 만들었습니다 ({parent[:8]}, 새 커밋 없음)')
             else:
                 print(f'올릴 커밋이 없습니다 — 원격 {to} 는 로컬 {base[:8]} 과 같습니다')
+            self.track(to, head)
             return
         print(f'▸ 커밋 {len(commits)}개 → 원격 {to} ({remote[:8] + " 뒤에" if remote else "새 브랜치, " + parent[:8] + " 에서"})')
         for n, c in enumerate(commits, 1):
@@ -430,6 +437,7 @@ class Repo:
             print(f'  {n}/{len(commits)} {c[:8]} → {parent[:8]} {made.get("title", "")}')
         if not self.same_tree(parent, head):
             raise Fail(f'올렸지만 원격 {to} 의 내용이 로컬과 다릅니다 — 원격 {parent[:8]} 을 확인해 주세요')
+        self.track(to, head)
         print(f'✓ 원격 {to} = {parent[:8]} · 내용이 로컬 {head[:8]} 과 같습니다')
         print(f'  https://{self.host}/{self.project}/-/tree/{urllib.parse.quote(to)}')
 

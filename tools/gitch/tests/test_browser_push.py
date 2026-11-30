@@ -389,6 +389,18 @@ class BrowserPushTests(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("찾지 못했습니다", r.stderr.decode("utf-8"))
 
+    def test_the_remote_tracking_ref_follows_the_push(self):
+        head = self.commit([("n.txt", b"n\n")])
+        self.assertEqual(self.run_helper("push")[0], 0)
+        self.assertEqual(self.lg("rev-parse", "refs/remotes/origin/feat/x"), head)
+        self.assertEqual(self.lg("rev-list", "--count", "origin/feat/x..HEAD"), "0")
+        head = self.commit([("m.txt", b"m\n")])
+        code, out = self.run_helper("push")
+        self.assertEqual(code, 0, out)
+        self.assertIn("커밋 1개", out)
+        self.assertEqual(self.lg("rev-parse", "refs/remotes/origin/feat/x"), head)
+        self.assert_same_tree()
+
     def test_plan_then_push_a_reviewed_commit_of_another_branch(self):
         # The Mac app reviews and pushes a branch's commit, whichever branch is checked out.
         main = self.lg("rev-parse", "origin/main")
@@ -404,6 +416,7 @@ class BrowserPushTests(unittest.TestCase):
         self.assertEqual(self.rg("rev-parse", "review/x^{tree}"), self.lg("rev-parse", f"{first}^{{tree}}"))
         self.assertEqual(Path(f"{self.hook_log}.args").read_text().strip(), f"fork {PUSH_URL}")
         self.assertEqual(Path(f"{self.hook_log}.stdin").read_text(), f"refs/heads/feat/x {first} refs/heads/review/x {main}\n")
+        self.assertEqual(self.lg("rev-parse", "refs/remotes/fork/review/x"), first)
         remote = self.rg("rev-parse", "review/x")
         code, out = self.run_helper("plan", "--branch", "feat/x", "--source", second, "--to", "review/x")
         self.assertEqual(json.loads(out), {"remote": remote, "base": first, "commits": 1})
@@ -421,6 +434,7 @@ class BrowserPushTests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("만들었습니다", out)
         self.assertEqual(self.rg("rev-parse", "feat/x"), main)
+        self.assertEqual(self.lg("rev-parse", "refs/remotes/origin/feat/x"), main)
         self.assertEqual(Path(f"{self.hook_log}.stdin").read_text(), f"refs/heads/feat/x {main} refs/heads/feat/x {main}\n")
         code, out = self.run_helper("push")
         self.assertEqual(code, 0, out)
