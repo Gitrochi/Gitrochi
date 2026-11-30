@@ -1,0 +1,502 @@
+#!/usr/bin/env python3
+"""gitch-browser-push — push to GitLab through the signed-in browser when only HTTPS gets out.
+
+Some networks let HTTPS through but not the GitLab server's SSH port. gitch then hands the push to this
+helper (`gitch p --browser`, or gitch.browserPush = auto). It replays each new commit of the current branch
+through the GitLab REST API from a Google Chrome tab on that server, on macOS: the person's own browser
+session makes same-origin requests. No token is created, read or stored.
+
+  probe HOST PORT                         exit 0 when the port answers within a few seconds, 1 when not
+  --host H --project P --push-url U push [--to BRANCH]
+  --host H --project P --push-url U mr --target BRANCH [--title T] [--body B] [--draft]
+  --host H --project P --push-url U status
+
+Before sending anything, push runs the repository's pre-push hooks the way `git push` would (gitch's author,
+secret, big file and force push checks among them). It never overwrites remote commits, never pushes to the
+default or a protected branch, refuses merge commits, symbolic links and submodules, and afterwards checks
+that the remote tree is the local one.
+
+GitLab writes new commits, so remote SHAs differ from local ones. Each local commit and the remote commit with
+the same tree are recorded as a pair in <git common dir>/gitch/browser-push.json; the next push continues
+from the pair of the remote branch's head. Commits that reached the remote by SSH (same SHA) work as well.
+
+GITCH_BROWSER_PUSH_API=<base URL> sends the same requests over plain HTTP instead of the browser (tests).
+"""
+import argparse
+import base64
+import fnmatch
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+CHUNK = 6             # requests in flight at once inside the tab
+BATCH = 24            # requests per round trip to the browser
+MAX_PAYLOAD = 40 << 20
+TAB_MARK = 'gitch-browser-push'
+
+
+class Fail(Exception):
+    pass
+
+
+def git(*args, input=None, check=True):
+    r = subprocess.run(['git', *args], input=input, capture_output=True)
+    if check and r.returncode:
+        raise Fail(f"git {' '.join(args[:3])} 실패: {r.stderr.decode('utf-8', 'replace').strip()}")
+    return r.stdout
+
+
+def git_s(*args, **kw):
+    return git(*args, **kw).decode('utf-8').strip()
+
+
+def q(s):
+    return urllib.parse.quote(s, safe='')
+
+
+# Transports: a Chrome tab (macOS) or plain HTTP (tests). Both take a list of requests and give back
+# {s: status, j: JSON | None, t: text when not JSON, next: X-Next-Page, b64: body for raw requests}.
+
+# Results go back through a window variable; non-ASCII is escaped because AppleScript returns it lossily.
+JS = r"""(async () => {
+  const reqs = %s;
+  const tok = (document.querySelector('meta[name=csrf-token]') || {}).content || '';
+  const b64 = (buf) => { let s = ''; const u = new Uint8Array(buf); for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
+  const one = async (q) => {
+    const h = {}; if (q.m !== 'GET') { h['X-CSRF-Token'] = tok; h['Content-Type'] = 'application/json'; }
+    const r = await fetch('/api/v4' + q.p, {method: q.m, credentials: 'same-origin', headers: h, body: q.body == null ? undefined : JSON.stringify(q.body)});
+    if (q.raw && r.ok) return {s: r.status, b64: b64(await r.arrayBuffer())};
+    const t = await r.text(); let j = null; try { j = JSON.parse(t); } catch (e) {}
+    return {s: r.status, j: j, t: j === null ? t.slice(0, 300) : undefined, next: r.headers.get('x-next-page') || ''};
+  };
+  const out = []; for (let i = 0; i < reqs.length; i += %d) out.push(...await Promise.all(reqs.slice(i, i + %d).map(one)));
+  window.__gitchBrowserPush = JSON.stringify(out).replace(/[\u007f-\uffff]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
+})().catch((e) => { window.__gitchBrowserPush = JSON.stringify({error: String(e)}); });"""
+
+# Only a tab this helper opened (marked in its URL) is used, so the person's own tabs are never touched.
+RUN = r'''on run argv
+  set js to read POSIX file (item 1 of argv)
+  set origin to item 2 of argv
+  set mark to item 3 of argv
+  tell application "Google Chrome"
+    set found to missing value
+    repeat with w in windows
+      repeat with t in tabs of w
+        set u to URL of t
+        if u starts with origin and u contains mark then set found to t
+      end repeat
+    end repeat
+    if found is missing value then return "NO_TAB"
+    execute found javascript "window.__gitchBrowserPush = undefined;"
+    execute found javascript js
+    repeat 3000 times
+      delay 0.2
+      set r to execute found javascript "window.__gitchBrowserPush === undefined ? '__WAIT__' : String(window.__gitchBrowserPush)"
+      if r is not "__WAIT__" then return r
+    end repeat
+    return "TIMEOUT"
+  end tell
+end run'''
+
+# A new tab at the end, opened behind the one the person is looking at.
+OPEN = r'''on run argv
+  tell application "Google Chrome"
+    if (count of windows) is 0 then make new window
+    set w to window 1
+    set keep to active tab index of w
+    make new tab at end of tabs of w with properties {URL:(item 1 of argv)}
+    set active tab index of w to keep
+  end tell
+end run'''
+
+READY = ("window.__gitchBrowserPush = document.readyState === 'complete'"
+         " ? (document.querySelector('meta[name=csrf-token]') ? 'IN' : 'OUT') : undefined;")
+CHROME_HINT = 'Google Chrome 을 다루지 못했습니다 — Chrome 의 보기 › 개발자 › "Apple Events 의 JavaScript 허용" 을 켜 주세요'
+
+
+class Chrome:
+    def __init__(self, host):
+        if sys.platform != 'darwin':
+            raise Fail('브라우저로 올리기는 맥에서만 됩니다 (Google Chrome 을 AppleScript 로 다룹니다)')
+        self.origin = f'https://{host}/'
+        self.dir = tempfile.mkdtemp(prefix='gitch-browser-push-')
+        self.run_script = self._write('run.applescript', RUN)
+        self.open_script = self._write('open.applescript', OPEN)
+
+    def _write(self, name, text):
+        path = os.path.join(self.dir, name)
+        with open(path, 'w', encoding='ascii') as f:
+            f.write(text)
+        return path
+
+    def _run(self, js):
+        r = subprocess.run(['osascript', self.run_script, self._write('call.js', js), self.origin, TAB_MARK], capture_output=True)
+        if r.returncode:
+            raise Fail(f"{CHROME_HINT}: {r.stderr.decode('utf-8', 'replace').strip()}")
+        return r.stdout.decode('utf-8').strip()
+
+    def many(self, reqs):
+        js = JS % (json.dumps(reqs, ensure_ascii=True), CHUNK, CHUNK)
+        text = self._run(js)
+        if text == 'NO_TAB':
+            self._open()
+            text = self._run(js)
+        if text in ('NO_TAB', 'TIMEOUT'):
+            raise Fail(f'GitLab 탭이 응답하지 않습니다 ({text})')
+        data = json.loads(text)
+        if isinstance(data, dict) and 'error' in data:
+            raise Fail('GitLab 탭에서 요청이 실패했습니다: ' + data['error'])
+        return data
+
+    def _open(self):
+        r = subprocess.run(['osascript', self.open_script, f'{self.origin}?{TAB_MARK}'], capture_output=True)
+        if r.returncode:
+            raise Fail(f"{CHROME_HINT}: {r.stderr.decode('utf-8', 'replace').strip()}")
+        for _ in range(60):
+            time.sleep(0.5)
+            state = self._run(READY)
+            if state == 'IN':
+                return
+            if state == 'OUT':
+                raise Fail(f'Chrome 에서 {self.origin} 에 로그인한 뒤 다시 해 주세요')
+        raise Fail('GitLab 탭이 열리지 않습니다')
+
+
+class Direct:
+    """Plain HTTP with the same request and answer shapes as the tab (tests)."""
+
+    def __init__(self, base):
+        self.base = base.rstrip('/')
+
+    def many(self, reqs):
+        out = []
+        for r in reqs:
+            body = None if r.get('body') is None else json.dumps(r['body']).encode()
+            req = urllib.request.Request(self.base + '/api/v4' + r['p'], data=body, method=r['m'], headers={'Content-Type': 'application/json'})
+            try:
+                with urllib.request.urlopen(req) as res:
+                    status, raw, nxt = res.status, res.read(), res.headers.get('x-next-page') or ''
+            except urllib.error.HTTPError as e:
+                status, raw, nxt = e.code, e.read(), ''
+            except (urllib.error.URLError, OSError) as e:
+                raise Fail(f'GitLab 에 닿지 않습니다: {e}')
+            if r.get('raw') and 200 <= status < 300:
+                out.append({'s': status, 'b64': base64.b64encode(raw).decode()})
+                continue
+            try:
+                j = json.loads(raw)
+            except ValueError:
+                j = None
+            out.append({'s': status, 'j': j, 't': None if j is not None else raw[:300].decode('utf-8', 'replace'), 'next': nxt})
+        return out
+
+
+class Repo:
+    def __init__(self, host, project, push_url, transport=None):
+        self.host, self.project, self.push_url = host, project, push_url
+        self.top = git_s('rev-parse', '--show-toplevel')
+        api = os.environ.get('GITCH_BROWSER_PUSH_API')
+        self.t = transport or (Direct(api) if api else Chrome(host))
+        state = os.path.join(os.path.abspath(git_s('rev-parse', '--git-common-dir')), 'gitch')
+        os.makedirs(state, exist_ok=True)
+        self.pairs_file = os.path.join(state, 'browser-push.json')
+        try:
+            with open(self.pairs_file) as f:
+                self.pairs = json.load(f)
+        except (OSError, ValueError):
+            self.pairs = {'l2r': {}, 'r2l': {}}
+        self._info = None
+
+    def save(self):
+        tmp = f'{self.pairs_file}.{os.getpid()}'
+        with open(tmp, 'w') as f:
+            json.dump(self.pairs, f, indent=1, sort_keys=True)
+        os.replace(tmp, self.pairs_file)
+
+    def pair(self, local, remote):
+        self.pairs['l2r'][local] = remote
+        self.pairs['r2l'][remote] = local
+
+    # API
+    def call(self, m, p, body=None, ok=(200, 201)):
+        r = self.t.many([{'m': m, 'p': p, 'body': body}])[0]
+        if r['s'] == 401:
+            raise Fail(f'GitLab 이 로그인을 요구합니다 — Chrome 에서 https://{self.host}/ 에 로그인해 주세요')
+        if ok and r['s'] not in ok:
+            raise Fail(f'GitLab {m} {p.split("?")[0]} → {r["s"]} {message(r)}'.strip())
+        return r
+
+    def info(self):
+        if self._info is None:
+            r = self.call('GET', f'/projects/{q(self.project)}', ok=None)
+            if r['s'] == 404:
+                raise Fail(f'GitLab {self.host} 에서 {self.project} 를 찾지 못했습니다 — 주소와 권한을 확인해 주세요')
+            if r['s'] != 200 or not isinstance(r.get('j'), dict) or 'id' not in r['j']:
+                raise Fail(f'https://{self.host}/ 이 GitLab 으로 답하지 않습니다 ({r["s"]})')
+            self._info = r['j']
+        return self._info
+
+    def proj(self, rest):
+        return f'/projects/{self.info()["id"]}{rest}'
+
+    def remote_head(self, branch):
+        r = self.call('GET', self.proj(f'/repository/branches/{q(branch)}'), ok=None)
+        if r['s'] == 404:
+            return None
+        if r['s'] != 200:
+            raise Fail(f'원격 브랜치 {branch} 를 보지 못했습니다 ({r["s"]})')
+        return r['j']['commit']['id']
+
+    def remote_has(self, sha):
+        return self.call('GET', self.proj(f'/repository/commits/{sha}'), ok=None)['s'] == 200
+
+    def protected(self, branch):
+        if branch == self.info().get('default_branch'):
+            return True
+        r = self.call('GET', self.proj('/protected_branches?per_page=100'), ok=None)
+        return r['s'] == 200 and any(fnmatch.fnmatchcase(branch, p['name']) for p in r['j'])
+
+    # The remote tree, rebuilt here from the API's listings; only objects missing locally are downloaded
+    # (and checked by their git hash), so verifying one's own push downloads nothing.
+    def list_trees(self, ref, paths):
+        result = {p: [] for p in paths}
+        pending = [(p, 1) for p in paths]
+        while pending:
+            batch, pending = pending[:BATCH], pending[BATCH:]
+            answers = self.t.many([{'m': 'GET', 'p': self.proj(f'/repository/tree?ref={q(ref)}&path={q(p)}&per_page=100&page={n}')} for p, n in batch])
+            for (p, n), a in zip(batch, answers):
+                if a['s'] != 200:
+                    raise Fail(f'원격 폴더 {p or "/"} 를 읽지 못했습니다 ({a["s"]})')
+                result[p].extend(a['j'])
+                if a.get('next'):
+                    pending.append((p, int(a['next'])))
+        return result
+
+    def have(self, sha):
+        return subprocess.run(['git', 'cat-file', '-e', sha], capture_output=True).returncode == 0
+
+    def remote_tree(self, ref):
+        root = self.list_trees(ref, [''])['']
+        levels, todo = [('', root)], [e for e in root if e['type'] == 'tree' and not self.have(e['id'])]
+        while todo:
+            listed = self.list_trees(ref, [e['path'] for e in todo])
+            later = []
+            for e in todo:
+                levels.append((e['path'], listed[e['path']]))
+                later += [c for c in listed[e['path']] if c['type'] == 'tree' and not self.have(c['id'])]
+            todo = later
+        blobs = sorted({e['id'] for _, es in levels for e in es if e['type'] == 'blob' and not self.have(e['id'])})
+        for i in range(0, len(blobs), BATCH):
+            chunk = blobs[i:i + BATCH]
+            for sha, a in zip(chunk, self.t.many([{'m': 'GET', 'p': self.proj(f'/repository/blobs/{sha}/raw'), 'raw': True} for sha in chunk])):
+                if a['s'] != 200:
+                    raise Fail(f'원격 파일 {sha[:10]} 을 받지 못했습니다 ({a["s"]})')
+                made = git_s('hash-object', '-w', '--no-filters', '--stdin', input=base64.b64decode(a['b64']))
+                if made != sha:
+                    raise Fail(f'받은 파일의 해시가 다릅니다 ({sha[:10]} ≠ {made[:10]})')
+        ids = {}
+        for path, entries in reversed(levels):
+            data = b''.join(f"{e['mode']} {e['type']} {ids.get(e['path'], e['id'])}\t".encode() + e['name'].encode('utf-8') + b'\0' for e in entries)
+            ids[path] = git_s('mktree', '-z', '--missing', input=data)
+        return ids['']
+
+    def same_tree(self, remote_sha, local_commit):
+        return self.remote_tree(remote_sha) == git_s('rev-parse', f'{local_commit}^{{tree}}')
+
+    # Local ↔ remote
+    def local_of(self, remote):
+        """The local commit with a remote commit's content: its pair, or itself when it came by SSH."""
+        return self.pairs['r2l'].get(remote) or (remote if self.have(remote) else None)
+
+    def remote_of(self, local):
+        return self.pairs['l2r'].get(local, local)
+
+    def nearest_base(self, head):
+        """The newest commit of this branch the remote has: paired, or on an origin/* ref."""
+        unique = set(git_s('rev-list', head, '--not', '--remotes=origin').split())
+        return next((c for c in git_s('rev-list', '--first-parent', head).split() if c in self.pairs['l2r'] or c not in unique), None)
+
+    def run_hooks(self, branch, to, head, base):
+        """The pre-push hooks git push would run, with the same arguments and input."""
+        with tempfile.NamedTemporaryFile('w', delete=False) as f:
+            f.write(f'refs/heads/{branch} {head} refs/heads/{to} {base}\n')
+            stdin = f.name
+        try:
+            r = subprocess.run(['git', 'hook', 'run', '--ignore-missing', f'--to-stdin={stdin}', 'pre-push', '--', 'origin', self.push_url],
+                               capture_output=True, cwd=self.top)
+        finally:
+            os.unlink(stdin)
+        if r.returncode:
+            raise Fail('push 검사가 막았습니다:\n' + (r.stdout + r.stderr).decode('utf-8', 'replace').strip())
+
+    def actions(self, commit):
+        raw = git('diff-tree', '-r', '--no-renames', '--raw', '-z', '--no-commit-id', '--root', commit).split(b'\0')
+        acts, size, i = [], 0, 0
+        while i < len(raw) - 1:
+            meta, path = raw[i].decode(), raw[i + 1].decode('utf-8')
+            i += 2
+            old_mode, new_mode, _, new_sha, status = meta.lstrip(':').split(' ')
+            if '120000' in (old_mode, new_mode) or '160000' in (old_mode, new_mode):
+                raise Fail(f'{path}: 심볼릭 링크 · 하위 모듈은 브라우저로 올릴 수 없습니다')
+            if status == 'D':
+                acts.append({'action': 'delete', 'file_path': path})
+                continue
+            content = git('cat-file', 'blob', new_sha)
+            size += len(content)
+            acts.append({'action': 'create' if status == 'A' else 'update', 'file_path': path,
+                         'content': base64.b64encode(content).decode(), 'encoding': 'base64'})
+            if (status == 'A' and new_mode == '100755') or (status != 'A' and old_mode != new_mode):
+                acts.append({'action': 'chmod', 'file_path': path, 'execute_filemode': new_mode == '100755'})
+        if size > MAX_PAYLOAD:
+            raise Fail(f'{commit[:8]}: 한 커밋에 {size >> 20}MB — 브라우저로 올리기에는 큽니다')
+        return acts
+
+    # Commands
+    def push(self, to=None):
+        branch = git_s('symbolic-ref', '--short', 'HEAD')
+        to = to or branch
+        if self.protected(to):
+            raise Fail(f'{to} 은 기본 · 보호 브랜치라 브라우저로 올리지 않습니다 — 작업 브랜치로 올리고 MR 로 합쳐 주세요')
+        head = git_s('rev-parse', 'HEAD')
+        remote = self.remote_head(to)
+        if remote:
+            base = self.local_of(remote)
+            if not base:
+                raise Fail(f'원격 {to} 의 끝({remote[:8]})을 이 저장소가 모릅니다 — 다른 곳에서 올렸으면 받은 뒤(gitch pl) 다시 올려 주세요')
+            if subprocess.run(['git', 'merge-base', '--is-ancestor', base, head]).returncode:
+                raise Fail(f'원격 {to} 의 끝({remote[:8]})이 지금 브랜치에 없습니다 — 원격 커밋을 덮어쓰지 않습니다')
+        else:
+            base = self.nearest_base(head)
+            if not base:
+                raise Fail('원격에 있는 커밋이 이 브랜치에 없습니다 — 원격 브랜치 위에서 만든 브랜치만 브라우저로 올릴 수 있습니다')
+        commits = git_s('rev-list', '--reverse', f'{base}..{head}').split()
+        if not commits:
+            print(f'올릴 커밋이 없습니다 — 원격 {to} 는 로컬 {base[:8]} 과 같습니다')
+            return
+        if git_s('rev-list', '--merges', f'{base}..{head}'):
+            raise Fail('합치기(merge) 커밋은 브라우저로 올릴 수 없습니다 — rebase 로 한 줄로 만든 뒤 올려 주세요')
+        parent = remote or self.remote_of(base)
+        if not remote and not self.remote_has(parent):
+            raise Fail(f'원격에 {parent[:8]} 이 없습니다 — origin 정보가 오래됐을 수 있습니다')
+        self.run_hooks(branch, to, head, base)
+        print(f'▸ 커밋 {len(commits)}개 → 원격 {to} ({remote[:8] + " 뒤에" if remote else "새 브랜치, " + parent[:8] + " 에서"})')
+        for n, c in enumerate(commits, 1):
+            name, email = git_s('log', '-1', '--format=%an%x00%ae', c).split('\0')
+            body = {'branch': to, 'commit_message': git('log', '-1', '--format=%B', c).decode('utf-8'),
+                    'actions': self.actions(c), 'author_name': name, 'author_email': email}
+            if not remote and n == 1:
+                body['start_sha'] = parent
+            r = self.call('POST', self.proj('/repository/commits'), body, ok=None)
+            if r['s'] != 201:
+                raise Fail(f'{c[:8]} 을 올리지 못했습니다 ({r["s"]} {message(r)}) — 앞의 {n - 1}개는 올라갔고, 다시 올리면 이어 갑니다')
+            made = r['j']
+            if made.get('parent_ids') != [parent]:
+                raise Fail(f'그사이 원격 {to} 가 바뀌었습니다 ({made["id"][:8]} 의 부모가 {parent[:8]} 이 아님) — 멈춥니다')
+            self.pair(c, made['id'])
+            self.save()
+            parent = made['id']
+            print(f'  {n}/{len(commits)} {c[:8]} → {parent[:8]} {made.get("title", "")}')
+        if not self.same_tree(parent, head):
+            raise Fail(f'올렸지만 원격 {to} 의 내용이 로컬과 다릅니다 — 원격 {parent[:8]} 을 확인해 주세요')
+        print(f'✓ 원격 {to} = {parent[:8]} · 내용이 로컬 {head[:8]} 과 같습니다')
+        print(f'  https://{self.host}/{self.project}/-/tree/{urllib.parse.quote(to)}')
+
+    def mr(self, title, body, target, draft):
+        branch = git_s('symbolic-ref', '--short', 'HEAD')
+        target = target or self.info().get('default_branch') or 'main'
+        if branch == target:
+            raise Fail(f'{target} 에서 {target} 으로 가는 MR 은 만들 수 없습니다 — 작업 브랜치에서 해 주세요')
+        if not self.remote_head(branch):
+            raise Fail(f'원격에 {branch} 가 없습니다 — 먼저 올려 주세요')
+        found = self.call('GET', self.proj(f'/merge_requests?state=opened&source_branch={q(branch)}'))['j']
+        if found:
+            print(f'✓ 이미 있는 MR !{found[0]["iid"]} {found[0]["web_url"]}')
+            return
+        title = title or git_s('log', '-1', '--format=%s')
+        if draft and not re.match(r'(?i)^(draft:|\[draft\]|\(draft\))', title):
+            title = 'Draft: ' + title
+        r = self.call('POST', self.proj('/merge_requests'), {'source_branch': branch, 'target_branch': target, 'title': title,
+                                                            'description': body or '', 'remove_source_branch': True})['j']
+        print(f'✓ MR !{r["iid"]} {r["web_url"]}')
+
+    def status(self):
+        branch = git_s('symbolic-ref', '--short', 'HEAD')
+        remote = self.remote_head(branch)
+        print(f'브랜치 {branch} · {self.host}/{self.project} (브라우저로 올리기)')
+        if not remote:
+            base = self.nearest_base('HEAD')
+            if base:
+                ahead = git_s('rev-list', '--count', f'{base}..HEAD')
+                print(f'  원격에 아직 없습니다 · 원격 {self.remote_of(base)[:8]} (= 로컬 {base[:8]}) 에서 새 브랜치로 커밋 {ahead}개')
+            else:
+                print('  원격에 아직 없고, 원격에 있는 커밋도 이 브랜치에 없습니다')
+            return
+        base = self.local_of(remote)
+        if not base:
+            print(f'  원격 끝 {remote[:8]} 을 이 저장소가 모릅니다 (다른 곳에서 올림)')
+            return
+        print(f'  원격 끝 {remote[:8]} = 로컬 {base[:8]} · 올릴 커밋 {git_s("rev-list", "--count", f"{base}..HEAD")}개')
+
+
+def message(r):
+    j = r.get('j')
+    if isinstance(j, dict):
+        m = j.get('message') or j.get('error')
+        return m if isinstance(m, str) else json.dumps(m, ensure_ascii=False)
+    return r.get('t') or ''
+
+
+def probe(host, port):
+    try:
+        socket.create_connection((host, int(port)), timeout=3).close()
+        return 0
+    except (OSError, ValueError):
+        return 1
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog='gitch-browser-push', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--host')
+    ap.add_argument('--project')
+    ap.add_argument('--push-url')
+    sub = ap.add_subparsers(dest='cmd', required=True)
+    pr = sub.add_parser('probe')
+    pr.add_argument('probe_host')
+    pr.add_argument('probe_port')
+    p = sub.add_parser('push')
+    p.add_argument('--to')
+    m = sub.add_parser('mr')
+    m.add_argument('--title', default='')
+    m.add_argument('--body', default='')
+    m.add_argument('--target')
+    m.add_argument('--draft', action='store_true')
+    sub.add_parser('status')
+    a = ap.parse_args(argv)
+    if a.cmd == 'probe':
+        return probe(a.probe_host, a.probe_port)
+    if not (a.host and a.project and a.push_url):
+        ap.error('--host, --project and --push-url are required')
+    try:
+        repo = Repo(a.host, a.project, a.push_url)
+        if a.cmd == 'push':
+            repo.push(a.to)
+        elif a.cmd == 'mr':
+            repo.mr(a.title, a.body, a.target, a.draft)
+        else:
+            repo.status()
+    except Fail as e:
+        print(f'✘ {e}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
