@@ -110,6 +110,9 @@ chmod 755 "$CONTENTS/Resources/gitch-scip-index"
 cp "$REPO/tools/gitch/gitch-graph-watch" "$CONTENTS/Resources/gitch-graph-watch"
 cp "$REPO/tools/gitrochi-mcp/server.mjs" "$CONTENTS/Resources/gitrochi-mcp.mjs"
 chmod 755 "$CONTENTS/Resources/gitch-graph-watch"
+# gitch p --browser: GitLab over HTTPS through a signed-in Chrome tab when the SSH port is blocked (macOS only, so app only)
+cp "$REPO/tools/gitch/gitch-browser-push" "$CONTENTS/Resources/gitch-browser-push"
+chmod 755 "$CONTENTS/Resources/gitch-browser-push"
 # gitch graph files 가 Swift 파일 사이 참조를 Xcode 인덱스에서 읽는 도우미 — gitch 가 자기 옆에서 찾으므로 Resources 에는 링크를 둔다.
 # 실행 파일은 Apple 의 번들 배치대로 Contents/MacOS 에: Resources 의 Mach-O 는 데이터로 봉인돼 앱과 함께 중첩 코드로 검사받지 않는다
 "$REPO/tools/gitch-swift-index/build.sh" "$CONTENTS/MacOS/gitch-swift-index" "${ARCHS[@]}"
