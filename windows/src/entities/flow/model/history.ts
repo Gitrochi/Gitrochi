@@ -46,6 +46,7 @@ export function recoverRunHistory(view: RunView, record: Record<string, unknown>
       block: text(rec.block) ?? event?.block ?? text(plan.block) ?? "",
       needs: plans.has(id) ? needs(plan.needs) : event?.needs ?? [],
       branchOf: text(rec.branchOf) ?? event?.branchOf ?? text(plan.branchOf),
+      run: text(rec.run) ?? event?.run ?? text(plan.run),
       state: (text(rec.state) ?? event?.state ?? "PENDING") as FlowNodeState,
       code: text(rec.code) ?? event?.code ?? null,
       durationMs: number(rec.durationMs) ?? event?.durationMs ?? null,

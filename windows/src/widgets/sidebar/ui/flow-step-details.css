@@ -11,6 +11,8 @@
 .flow-step-outcome-line { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--status-text); }
 .flow-step-outcome-reason { padding-left: 22px; font-size: 12px; line-height: 16px; color: var(--text-2); overflow-wrap: anywhere; }
 .flow-step-outcome-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+/* a failed step: the shared failed-check card; in the run's sheet its log takes the rest of the column */
+.flow-failed-step.fill { flex: 1 1 auto; min-height: 160px; }
 .flow-step-section { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .flow-step-section h4 { margin: 0; font-size: 12px; font-weight: 600; color: var(--text-2); }
 .flow-verdict { display: flex; align-items: center; gap: 8px; min-height: 24px; font-size: 13px; }

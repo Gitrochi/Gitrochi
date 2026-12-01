@@ -27,6 +27,11 @@ enum FlowWorkspaceSummary {
         return .neutral
     }
 
+    /// A step that did not pass and is not on its way: the states FlowNodeState.isBad names (Windows: isBadState)
+    static func isBad(_ state: String?) -> Bool {
+        state.flatMap(FlowNodeState.init(rawValue:))?.isBad ?? false
+    }
+
     // MARK: Banner
 
     /// The single strip above the graph. Exactly one applies, in this order.

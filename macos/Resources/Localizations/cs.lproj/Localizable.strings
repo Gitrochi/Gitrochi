@@ -78,6 +78,7 @@
 "Merges %@ into this branch" = "Sloučí %@ do této větve";
 "More file actions" = "Další akce souboru";
 "More job actions" = "Další akce úlohy";
+"More step actions" = "Další akce kroku";
 "More merge request actions" = "Další akce merge requestu";
 "More pull request actions" = "Další akce pull requestu";
 "More release actions" = "Další akce vydání";

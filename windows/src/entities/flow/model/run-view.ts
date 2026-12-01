@@ -11,6 +11,8 @@ export interface RunNode {
   block: string;
   needs: string[];
   branchOf: string | null;
+  /** The command as written in the flow file; runs from older engines leave it out */
+  run?: string | null;
   state: FlowNodeState;
   code: string | null;
   durationMs: number | null;
@@ -70,6 +72,7 @@ export function applyEvent(v: RunView, e: FlowEvent): void {
             block: str(n.block) ?? "",
             needs: Array.isArray(n.needs) ? n.needs.filter((s): s is string => typeof s === "string") : [],
             branchOf: str(n.branchOf),
+            run: str(n.run),
             state: "PENDING" as FlowNodeState,
             code: null,
             durationMs: null,

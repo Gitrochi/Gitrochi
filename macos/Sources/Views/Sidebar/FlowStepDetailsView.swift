@@ -45,9 +45,15 @@ struct FlowStepDetailsView: View {
             if let summary = FlowWorkspaceSummary.stepSummary(id: step.id, title: node.title) {
                 Text(verbatim: summary).font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
             }
-            FlowStepOutcome(step: step, steps: steps, reason: recorded.reason ?? run?.reason, action: recorded.action, onOpenRun: onOpenRun)
+            if FlowWorkspaceSummary.isBad(step.state) {
+                FlowFailedStep(step: step, steps: steps, run: run, recorded: recorded, onOpenRun: onOpenRun).id(step.id)
+            } else {
+                FlowStepOutcome(step: step, steps: steps, reason: recorded.reason ?? run?.reason, action: recorded.action, onOpenRun: onOpenRun)
+            }
             FlowStepVerdicts(verdicts: recorded.verdicts)
-            if let run, !run.tail.isEmpty { FlowStepOutput(lines: run.tail, shown: Self.outputLines).id(step.id) }
+            if !FlowWorkspaceSummary.isBad(step.state), let run, !run.tail.isEmpty {
+                FlowStepOutput(lines: run.tail, shown: Self.outputLines).id(step.id)
+            }
             if let script = node.run { FlowStepSection(title: "Command") { FlowScriptBox(text: script) } }
             if let undo = node.undo { FlowStepSection(title: "Undo script") { FlowScriptBox(text: undo) } }
             facts(node)
@@ -165,7 +171,7 @@ struct FlowStepOutcome: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     FlowStateIcon(state: step.state, size: 14, spins: true)
-                    Text(verbatim: line(outcome)).font(.system(size: 12))
+                    Text(verbatim: Self.line(outcome)).font(.system(size: 12))
                         .foregroundStyle(FlowWorkspaceSummary.tone(step.state).style.text)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -179,7 +185,7 @@ struct FlowStepOutcome: View {
         }
     }
 
-    private func line(_ outcome: FlowWorkspaceSummary.Outcome) -> String {
+    static func line(_ outcome: FlowWorkspaceSummary.Outcome) -> String {
         switch outcome {
         case .failed(let took): return String(localized: "Failed after \(FlowFormat.duration(took))")
         case .passed(let took): return String(localized: "Passed in \(FlowFormat.duration(took))")
@@ -192,6 +198,54 @@ struct FlowStepOutcome: View {
         Text(verbatim: text).font(.system(size: 12)).foregroundStyle(HostedList.caption)
             .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             .padding(.leading, 22)
+    }
+}
+
+/// A step that failed, in the shared failed-check form (docs/design.md): the outcome in the failed tone, the failed
+/// tests or the engine's reason, Jump to first error and ⋯, then the step's output opened a few lines before its first
+/// error. The column's header names the step, so the block leaves the name out. (Windows: FlowFailedStep)
+struct FlowFailedStep: View {
+    let step: FlowWorkspaceSummary.Step
+    let steps: [FlowWorkspaceSummary.Step]
+    var run: FlowRunView.Node? = nil
+    /// The step in run.json: its failure and failed tests
+    var recorded: FlowStepRecord? = nil
+    var onOpenRun: (() -> Void)? = nil
+    /// The log takes the rest of the column, as in the run's own sheet
+    var fill = false
+    @ViewState private var jump = 0
+
+    var body: some View {
+        let lines = JobLog.numbered(run?.tail ?? [])
+        let tests = (recorded?.failedTests ?? []).compactMap { $0["name"].string }
+        let caption = [recorded?.reason ?? run?.reason, recorded?.action].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
+        FailedCheckBlock(form: .card, outcome: outcome, tests: tests, caption: caption.isEmpty ? nil : caption, actions: actions(lines)) {
+            FlowStateIcon(state: step.state, size: 14, spins: true)
+        } content: {
+            if !lines.isEmpty {
+                CheckLog(label: String(localized: "Output"), lines: lines, jump: jump, follow: run?.state == .running, fill: fill)
+            }
+        }
+        .frame(maxHeight: fill ? .infinity : nil, alignment: .top)
+    }
+
+    private var outcome: String {
+        FlowWorkspaceSummary.outcome(step, in: steps).map(FlowStepOutcome.line) ?? FlowFormat.stateTitle(step.state)
+    }
+
+    private func actions(_ lines: [JobLog.Line]) -> FailedCheckActions {
+        var actions = FailedCheckActions()
+        if JobLog.firstError(lines) != nil { actions.jump = { jump += 1 } }
+        if let onOpenRun { actions.extra = (String(localized: "Open run…"), false, onOpenRun) }
+        actions.menu = true
+        if let tail = run?.tail, !tail.isEmpty {
+            actions.copy = {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(tail.joined(separator: "\n"), forType: .string)
+            }
+        }
+        actions.moreLabel = String(localized: "More step actions")
+        return actions
     }
 }
 

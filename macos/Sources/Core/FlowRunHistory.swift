@@ -41,6 +41,7 @@ enum FlowRunHistory {
             node.block = rec["block"].string ?? node.block
             if plans[id] != nil { node.needs = plan["needs"].array.compactMap(\.string) }
             node.branchOf = rec["branchOf"].string ?? node.branchOf
+            node.run = rec["run"].string ?? node.run ?? plan["run"].string
             if let state = rec["state"].string.flatMap(FlowNodeState.init(rawValue:)) { node.state = state }
             node.code = rec["code"].string ?? node.code
             node.durationMs = rec["durationMs"].int ?? node.durationMs

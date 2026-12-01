@@ -59,6 +59,7 @@
   "Merges {0} into this branch": "Сольёт {0} в эту ветку",
   "More file actions": "Другие действия с файлом",
   "More job actions": "Другие действия с заданием",
+  "More step actions": "Другие действия с шагом",
   "More merge request actions": "Другие действия с merge request",
   "More pull request actions": "Другие действия с pull request",
   "More release actions": "Другие действия с релизом",

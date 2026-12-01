@@ -39,6 +39,14 @@ describe("flow history recovery", () => {
     expect(source.nodes[0].state).toBe("RUNNING");
   });
 
+  it("keeps each step's command from the events, the record or the saved plan", () => {
+    const source = newRunView("r1");
+    consumeEvents(source, event(1, "run.planned", { flow: "checks", nodes: [{ id: "build", block: "cmd", needs: [], run: "make build" }] }));
+    expect(source.nodes[0].run).toBe("make build");
+    const recorded = recoverRunHistory(newRunView("r1"), { ...record, nodes: [{ ...record.nodes[0], run: "make all" }, record.nodes[1]] }, { nodes: [{ id: "test", needs: ["build"], run: "make test" }] });
+    expect(Object.fromEntries(recorded.nodes.map(node => [node.id, node.run ?? null]))).toEqual({ build: "make all", test: "make test" });
+  });
+
   it("does not invent historical edges when neither events nor saved plan survive", () => {
     const view = recoverRunHistory(newRunView("r1"), record);
     expect(view.nodes.every(node => node.needs.length === 0)).toBe(true);
