@@ -59,6 +59,7 @@
   "Merges {0} into this branch": "รวม {0} เข้าสาขานี้",
   "More file actions": "การทำงานอื่นของไฟล์",
   "More job actions": "การทำงานอื่นของจ็อบ",
+  "More step actions": "การทำงานอื่นของขั้นตอน",
   "More merge request actions": "การทำงานอื่นของเมิร์จรีเควสต์",
   "More pull request actions": "การทำงานอื่นของพูลรีเควสต์",
   "More release actions": "การทำงานอื่นของรีลีส",

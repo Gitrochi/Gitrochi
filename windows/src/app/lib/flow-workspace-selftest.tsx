@@ -58,6 +58,7 @@ export async function flowWorkspaceSelfTest(repo: string, runId: string): Promis
     check(host.querySelector(`[data-flow-run="${runId}"]`), "Clearing history filters did not restore the saved run");
     host.querySelector<HTMLButtonElement>(`[data-flow-run="${runId}"]`)!.click();
     check(await until(() => !!host.querySelector(".flow-run-graph [data-flow-node]")), "Saved run dependency graph missing");
+    check(host.querySelector('.flow-run-graph [data-flow-node="after"] .flow-node-command')?.textContent?.includes("echo done"), "A saved run's graph card did not show the command the step ran");
     await click("Done"); await click("Flow"); await click("Edit step…");
     check(await until(() => !!host.querySelector("[data-flow-code-workspace]") && !!code()), "Code editor did not load by default");
     check(await until(() => !!host.querySelector('.flow-code-preview [data-flow-node="after"][aria-pressed="true"]') && code().value.slice(code().selectionStart, code().selectionEnd).includes("after:")), "Edit step did not preserve the selected node or reveal its source");

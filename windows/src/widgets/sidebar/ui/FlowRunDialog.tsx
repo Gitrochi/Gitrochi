@@ -9,7 +9,7 @@ import { useObserve } from "@/shared/lib";
 import { Button, IconButton, Modal, Spinner, StatusPill } from "@/shared/ui";
 import { FlowGraph } from "./FlowGraph";
 import { FlowStateIcon, flowStepKindTitle, stateTitle } from "./FlowState";
-import { StepOutcome, StepVerdicts } from "./FlowStepDetails";
+import { FlowFailedStep, StepOutcome, StepVerdicts } from "./FlowStepDetails";
 import "./flow-run.css";
 
 type Json = Record<string, unknown>;
@@ -159,10 +159,15 @@ export function FlowRunDialog({ flows, runId, onClose }: { flows: FlowStore; run
   );
 }
 
-/** The chosen step: its outcome and reason first, then failed tests, verdicts and the output that keeps following a live run */
+/**
+ * The chosen step: its outcome and reason first, then failed tests, verdicts and the output that keeps following a
+ * live run. A failed step is the shared failed-check card with its log, as in the workspace's step details.
+ */
 function NodeDetail({ node, steps, record, repo }: { node: RunNode; steps: FlowStepView[]; record: Json | undefined; repo: string }) {
   const rec = arr(record?.nodes).find((n) => n.id === node.id);
-  const failures = arr(rec?.failures);
+  const failed = isBadState(node.state);
+  // the card names the failed tests; the list below adds where each one is, when the report says
+  const failures = arr(rec?.failures).filter((f) => !failed || !!str(f.file));
   const logRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = logRef.current;
@@ -178,7 +183,9 @@ function NodeDetail({ node, steps, record, repo }: { node: RunNode; steps: FlowS
         {node.log && runDir && <IconButton small icon={<FileSearch size={13} />} tip={t("Show the full log in Explorer")} aria-label={t("Show the full log in Explorer")} onClick={() => void ipc.reveal(joinPath(runDir, node.log!))} />}
       </header>
       <div className="flow-run-detail-body">
-        <StepOutcome step={asStep(node)} steps={steps} run={node} failure={rec?.failure as Json | undefined} />
+        {failed
+          ? <FlowFailedStep key={node.id} fill step={asStep(node)} steps={steps} run={node} recorded={rec} />
+          : <StepOutcome step={asStep(node)} steps={steps} run={node} failure={rec?.failure as Json | undefined} />}
         {failures.length > 0 && (
           <section className="flow-step-section">
             <h4>{t("Failed tests")}</h4>
@@ -197,12 +204,12 @@ function NodeDetail({ node, steps, record, repo }: { node: RunNode; steps: FlowS
           </section>
         )}
         <StepVerdicts verdicts={arr(rec?.verdicts)} />
-        <section className="flow-step-section flow-run-output">
+        {!failed && <section className="flow-step-section flow-run-output">
           <h4>{t("Output")}</h4>
           <div ref={logRef} className="flow-output mono" role="region" aria-label={t("Output")} tabIndex={0}>
             {node.tail.map((line, index) => <div key={index} className="flow-output-line">{line || " "}</div>)}
           </div>
-        </section>
+        </section>}
       </div>
     </>
   );

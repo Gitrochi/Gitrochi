@@ -1,8 +1,9 @@
 import { TriangleAlert } from "lucide-react";
 import { type ReactNode, useState } from "react";
-import { type FlowStepView, flowLogTail, flowSkipCause, flowStepSummary, flowTone, formatDuration, type RunNode } from "@/entities/flow";
+import { type FlowStepView, flowLogTail, flowSkipCause, flowStepSummary, flowTone, formatDuration, isBadState, type RunNode } from "@/entities/flow";
 import { t } from "@/shared/i18n";
-import { Button, StatusPill } from "@/shared/ui";
+import { numberedLog } from "@/shared/lib";
+import { Button, CheckLog, checkLogMenu, FailedCheckBlock, StatusPill } from "@/shared/ui";
 import { FlowStateIcon, flowStepKindTitle, stateTitle } from "./FlowState";
 import "./flow-step-details.css";
 
@@ -48,9 +49,11 @@ export function FlowStepDetails({ step, steps, run, record, onEdit, onOpenRun }:
       </header>
       <div className="flow-inspector-body">
         {summary && <p className="flow-step-description">{summary}</p>}
-        {step.state && <StepOutcome step={step} steps={steps} run={run} failure={recorded?.failure as Json | undefined} onOpenRun={onOpenRun} />}
+        {isBadState(step.state)
+          ? <FlowFailedStep key={step.id} step={step} steps={steps} run={run} recorded={recorded} onOpenRun={onOpenRun} />
+          : step.state && <StepOutcome step={step} steps={steps} run={run} failure={recorded?.failure as Json | undefined} onOpenRun={onOpenRun} />}
         <StepVerdicts verdicts={list(recorded?.verdicts)} />
-        {run && run.tail.length > 0 && <StepOutput key={step.id} lines={run.tail} />}
+        {!isBadState(step.state) && run && run.tail.length > 0 && <StepOutput key={step.id} lines={run.tail} />}
         {step.run && <Script title={t("Command")} script={step.run} />}
         {step.undo && <Script title={t("Undo script")} script={step.undo} />}
         <dl className="flow-step-facts">
@@ -67,15 +70,52 @@ export function FlowStepDetails({ step, steps, run, record, onEdit, onOpenRun }:
   );
 }
 
-/** The outcome in one line ("Failed after 2m 10s"), the engine's reason below it, and the way into the run */
-export function StepOutcome({ step, steps, run, failure, onOpenRun }: { step: FlowStepView; steps: FlowStepView[]; run?: RunNode; failure?: Json; onOpenRun?: () => void }) {
-  const tone = flowTone(step.state);
+/** How the step did, in one line: "Failed after 2m 10s", "Passed in 4s", "Skipped because build did not pass" */
+function outcomeLine(step: FlowStepView, steps: FlowStepView[]) {
   const took = step.durationMs != null ? formatDuration(step.durationMs) : null;
   const cause = flowSkipCause(step, steps);
-  const line = tone === "failed" && took ? t("Failed after {0}", took)
+  return flowTone(step.state) === "failed" && took ? t("Failed after {0}", took)
     : step.state === "PASSED" && took ? t("Passed in {0}", took)
     : cause ? t("Skipped because {0} did not pass", cause)
     : stateTitle(step.state);
+}
+
+/**
+ * A step that failed, in the shared failed-check form (docs/design.md): the outcome in the failed tone, the failed
+ * tests or the engine's reason, Jump to first error and ⋯, then the step's output opened a few lines before its first
+ * error. The column's header names the step, so the block leaves the name out. (macOS: FlowFailedStep)
+ */
+export function FlowFailedStep({ step, steps, run, recorded, onOpenRun, fill = false }: {
+  step: FlowStepView;
+  steps: FlowStepView[];
+  run?: RunNode;
+  /** The step in run.json: its failure and failed tests */
+  recorded?: Json;
+  onOpenRun?: () => void;
+  /** The log takes the rest of the column, as in the run's own sheet */
+  fill?: boolean;
+}) {
+  const [jump, setJump] = useState(0);
+  const failure = recorded?.failure as Json | undefined;
+  const lines = numberedLog(run?.tail ?? []);
+  const tests = list(recorded?.failures).map((entry) => text(entry.name)).filter((name): name is string => !!name);
+  const caption = [text(failure?.description) ?? run?.reason ?? null, text(failure?.action)].filter(Boolean).join(" ");
+  const copy = lines.length ? () => void navigator.clipboard.writeText((run?.tail ?? []).join("\n")) : undefined;
+  return (
+    <FailedCheckBlock form="card" className={`flow-failed-step${fill ? " fill" : ""}`} icon={<FlowStateIcon state={step.state} size={14} />}
+      outcome={outcomeLine(step, steps)} tests={tests} caption={caption || null}
+      onJump={lines.some((line) => line.isError) ? () => setJump((value) => value + 1) : undefined}
+      actions={onOpenRun && <Button onClick={onOpenRun}>{t("Open run…")}</Button>}
+      menu={() => checkLogMenu(copy)} moreLabel={t("More step actions")}>
+      {lines.length > 0 && <CheckLog label={t("Output")} lines={lines} jump={jump} follow={run?.state === "RUNNING"} className={fill ? "fill" : ""} />}
+    </FailedCheckBlock>
+  );
+}
+
+/** The outcome in one line ("Passed in 4s"), the engine's reason below it, and the way into the run */
+export function StepOutcome({ step, steps, run, failure, onOpenRun }: { step: FlowStepView; steps: FlowStepView[]; run?: RunNode; failure?: Json; onOpenRun?: () => void }) {
+  const tone = flowTone(step.state);
+  const line = outcomeLine(step, steps);
   const reason = text(failure?.description) ?? run?.reason ?? null;
   return (
     <section className="flow-step-outcome status-tone" data-tone={tone} role="status">

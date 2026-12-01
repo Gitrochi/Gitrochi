@@ -267,14 +267,20 @@ private struct FlowRunStepDetail: View {
                 }
             }
             VStack(alignment: .leading, spacing: 16) {
-                FlowStepOutcome(step: FlowWorkspaceSummary.step(node), steps: steps, reason: recorded.reason ?? node.reason, action: recorded.action)
+                if node.state.isBad {
+                    FlowFailedStep(step: FlowWorkspaceSummary.step(node), steps: steps, run: node, recorded: recorded, fill: true).id(node.id)
+                } else {
+                    FlowStepOutcome(step: FlowWorkspaceSummary.step(node), steps: steps, reason: recorded.reason ?? node.reason, action: recorded.action)
+                }
                 if let detail = recorded.node["failure"]["detail"].string, !detail.isEmpty {
                     Text(verbatim: detail).font(.system(size: 11, design: .monospaced)).foregroundStyle(HostedList.caption)
                         .textSelection(.enabled).lineLimit(8)
                 }
-                if !recorded.failedTests.isEmpty { failedTests(recorded.failedTests) }
+                // the card names the failed tests; the list adds where each one is, when the report says
+                let failures = recorded.failedTests.filter { !node.state.isBad || $0["file"].string != nil }
+                if !failures.isEmpty { failedTests(failures) }
                 FlowStepVerdicts(verdicts: recorded.verdicts)
-                FlowStepSection(title: "Output") { output(node.tail).id(node.id) }
+                if !node.state.isBad { FlowStepSection(title: "Output") { output(node.tail).id(node.id) } }
             }
             .padding(16)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
