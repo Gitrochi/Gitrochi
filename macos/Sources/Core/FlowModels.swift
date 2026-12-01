@@ -184,6 +184,8 @@ struct FlowRunView: Equatable {
         var reason: String?
         var log: String?
         var tail: [String] = []
+        /// The command as written in the flow file; runs from older engines leave it out
+        var run: String? = nil
     }
     struct Step: Identifiable, Equatable {
         let id: Int
@@ -216,7 +218,7 @@ struct FlowRunView: Equatable {
             nodes = e.data["nodes"].array.compactMap { n in
                 guard let id = n["id"].string else { return nil }
                 return Node(id: id, title: n["title"].string ?? id, block: n["block"].string ?? "",
-                            needs: n["needs"].array.compactMap(\.string), branchOf: n["branchOf"].string)
+                            needs: n["needs"].array.compactMap(\.string), branchOf: n["branchOf"].string, run: n["run"].string)
             }
         case "run.state":
             if let s = e.data["state"].string { state = s }

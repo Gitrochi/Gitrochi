@@ -710,6 +710,8 @@ fn node_summary(n: &PNode, o: &NodeOut) -> Value {
         "id": n.id,
         "title": n.title,
         "block": n.block,
+        // The command as written, so a run's graph shows what each step ran even after the flow file changes.
+        "run": n.with.get("run").and_then(|r| r.as_str()),
         "suite": n.suite,
         "group": n.group,
         "branchOf": n.branch_of,
@@ -812,7 +814,7 @@ pub fn execute(spec: &Spec, plan: &Plan, st: &Store, opts: &RunOptions) -> RunRe
                       "startedAt": util::rfc3339(started_ms), "actor": opts.actor, "trigger": opts.trigger, "planHash": plan.hash, "filesHash": plan.files_hash,
                       "git": {"sha": plan.git.sha, "branch": plan.git.branch, "clean": plan.git.clean}, "eventsPath": run_dir.join("events.ndjson").to_string_lossy()});
     let _ = st.write_run(&run_id, &base);
-    events.emit("run.planned", None, json!({"flow": plan.flow, "env": plan.env, "hash": plan.hash, "nodes": plan.nodes.iter().map(|n| json!({"id": n.id, "title": n.title, "block": n.block, "needs": n.needs, "decision": n.decision.as_str(), "branchOf": n.branch_of, "group": n.group})).collect::<Vec<_>>(), "estimateMs": plan.estimate_ms()}));
+    events.emit("run.planned", None, json!({"flow": plan.flow, "env": plan.env, "hash": plan.hash, "nodes": plan.nodes.iter().map(|n| json!({"id": n.id, "title": n.title, "block": n.block, "needs": n.needs, "decision": n.decision.as_str(), "branchOf": n.branch_of, "group": n.group, "run": n.with.get("run").and_then(|r| r.as_str())})).collect::<Vec<_>>(), "estimateMs": plan.estimate_ms()}));
     // changed('glob') uses the same base as affected selection: the fork point with the default branch for --affected=base, otherwise the working tree.
     let changed = Some(match plan.affected.as_ref() {
         Some(a) if a["mode"] == "staged" => crate::git::changed_files(&spec.root, None, true),

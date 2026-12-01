@@ -27,10 +27,10 @@ struct FlowGraphView: View {
                       state: step.state, command: step.node.run, durationMs: step.durationMs)
         }
 
-        /// A step of a run; the run's events carry no script
+        /// A step of a run, with the command the engine recorded for it
         init(_ node: FlowRunView.Node) {
             self.init(id: node.id, title: node.title, block: node.block, needs: node.needs,
-                      state: node.state.rawValue, command: nil, durationMs: node.durationMs)
+                      state: node.state.rawValue, command: node.run, durationMs: node.durationMs)
         }
     }
 

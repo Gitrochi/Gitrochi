@@ -49,6 +49,7 @@
           "id": {"type": "string"},
           "title": {"type": "string"},
           "block": {"type": "string"},
+          "run": {"type": ["string", "null"], "description": "The step's command as written in the flow file."},
           "state": {"enum": ["PENDING", "RUNNING", "PASSED", "FAILED", "INDETERMINATE", "SKIPPED", "CACHED", "REJECTED", "CANCELLED"]},
           "code": {"type": ["string", "null"]},
           "failure": {"type": ["object", "null"], "properties": {"code": {"type": "string"}, "description": {"type": "string"}, "action": {"type": "string"}, "detail": {"type": "string"}}},

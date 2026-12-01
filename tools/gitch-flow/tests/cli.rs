@@ -124,6 +124,14 @@ fn a_passing_flow_is_signed_and_replayable() {
         assert_eq!(e["seq"].as_u64().unwrap(), i as u64 + 1);
     }
     assert_eq!(lines.last().unwrap()["type"], "run.done");
+    // The record and the planned event keep each step's command, so a run's graph can show it later.
+    assert_eq!(node(&run, "lint")["run"], "echo lint-ok");
+    let planned = lines.iter().find(|e| e["type"] == "run.planned").unwrap();
+    assert!(planned["data"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|n| n["id"] == "lint" && n["run"] == "echo lint-ok"));
     let (_, later, _) = fx.run("script", &["events", id, "--since", "3"]);
     assert_eq!(later.lines().count(), lines.len() - 3);
     // Editing the record breaks the signature.
