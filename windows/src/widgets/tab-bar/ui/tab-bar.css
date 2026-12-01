@@ -38,6 +38,12 @@
   height: 33px;
 }
 
+/* a pinned tab opens again at launch; the mark is identity, not status, so it stays in the secondary tone */
+.tab-pin {
+  flex: none;
+  color: var(--text-2);
+}
+
 .tab .close {
   opacity: 0;
 }

@@ -2315,3 +2315,5 @@
 "Force push isn't available through the browser. Push without force once SSH answers again." = "Il push forzato non è disponibile tramite il browser. Esegui il push senza forzare, oppure quando SSH risponde di nuovo.";
 "Couldn't find gitch-browser-push inside Gitrochi." = "gitch-browser-push non trovato in Gitrochi.";
 "Google Chrome sign-in" = "Accesso a Google Chrome";
+"Pin tab" = "Fissa scheda";
+"Unpin tab" = "Sblocca scheda";

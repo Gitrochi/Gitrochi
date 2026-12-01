@@ -4070,3 +4070,5 @@
 "Force push isn't available through the browser. Push without force once SSH answers again." = "브라우저로는 강제 push 를 할 수 없습니다. 강제 없이 push 하거나, SSH 가 다시 응답할 때 하세요.";
 "Couldn't find gitch-browser-push inside Gitrochi." = "Gitrochi 안에서 gitch-browser-push 를 찾지 못했습니다.";
 "Google Chrome sign-in" = "Google Chrome 로그인";
+"Pin tab" = "탭 고정";
+"Unpin tab" = "탭 고정 해제";

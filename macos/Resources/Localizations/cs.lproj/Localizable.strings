@@ -2319,3 +2319,5 @@
 "Force push isn't available through the browser. Push without force once SSH answers again." = "Vynucený push není přes prohlížeč k dispozici. Proveďte push bez vynucení, nebo až SSH znovu odpoví.";
 "Couldn't find gitch-browser-push inside Gitrochi." = "gitch-browser-push nebyl v Gitrochi nalezen.";
 "Google Chrome sign-in" = "Přihlášení v Google Chrome";
+"Pin tab" = "Připnout panel";
+"Unpin tab" = "Odepnout panel";

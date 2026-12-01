@@ -9,6 +9,7 @@ final class Workspace {
 
     private static let tabsKey = "openTabs"
     private static let selectedKey = "selectedTab"
+    private static let pinnedKey = "pinnedTabs"
     private final class Weak { weak var store: RepoStore?; init(_ s: RepoStore) { store = s } }
     private var stores: [Weak] = []
     var openRepositories: [RepoStore] { stores.compactMap(\.store).filter { $0.url != nil } }
@@ -243,9 +244,70 @@ final class Workspace {
         let d = UserDefaults.standard
         var paths = d.stringArray(forKey: Self.tabsKey) ?? []
         if paths.isEmpty, let last = d.string(forKey: "lastRepository") { paths = [last] }
+        let saved = Self.pinnedRestore(open: paths, pinned: d.stringArray(forKey: Self.pinnedKey))
+        d.set(saved.pinned, forKey: Self.pinnedKey)
+        paths = saved.restore
         var seen = Set<String>()
         return paths.filter { FileManager.default.fileExists(atPath: $0) && seen.insert($0).inserted }
             .map { URL(fileURLWithPath: $0, isDirectory: true) }
+    }
+}
+
+// MARK: - Pinned tabs
+
+extension Workspace {
+    /// Which saved tabs open again at launch: the ones open when Gitrochi last saved its tabs that are pinned.
+    /// `pinned` is nil until the first launch that knows about pinning; that launch pins every saved tab so nobody
+    /// loses tabs on update. (Windows: pinnedRestore in entities/workspace/lib/pinned-tabs.ts)
+    nonisolated static func pinnedRestore(open: [String], pinned: [String]?) -> (restore: [String], pinned: [String]) {
+        let kept = pinned ?? open
+        var restore: [String] = []
+        for path in open where kept.contains(path) && !restore.contains(path) { restore.append(path) }
+        return (restore, kept)
+    }
+
+    private var pinnedPaths: [String] {
+        get { UserDefaults.standard.stringArray(forKey: Self.pinnedKey) ?? [] }
+        set { UserDefaults.standard.set(newValue, forKey: Self.pinnedKey) }
+    }
+
+    /// Pins or unpins the tab's repository. A pin belongs to the repository: pinned tabs stay in front of the others
+    /// and are the ones that open again at launch.
+    func setPinned(_ store: RepoStore, _ on: Bool) {
+        guard let path = store.url?.path else { return }
+        pinnedPaths = pinnedPaths.filter { !RepoStore.samePath($0, path) } + (on ? [path] : [])
+        showPin(store)
+    }
+
+    /// Marks a tab that has just opened a repository, and moves it in front when that repository is pinned
+    func showPin(_ store: RepoStore) {
+        let pinned = store.url.map { url in pinnedPaths.contains { RepoStore.samePath($0, url.path) } } ?? false
+        store.tabPinned = pinned
+        guard let window = store.window else { return }
+        window.tab.accessoryView = pinned ? Self.pinMark() : nil
+        // during launch the tabs open in their saved order, which is already pinned first
+        guard !RestoreState.shared.active, let group = window.tabGroup else { return }
+        let pinnedWindows = Set(stores.compactMap(\.store).filter(\.tabPinned).compactMap(\.window).map(ObjectIdentifier.init))
+        let others = group.windows.filter { $0 !== window }
+        // a pinned tab goes after the other pinned ones; an unpinned one right after them
+        let index = others.filter { pinnedWindows.contains(ObjectIdentifier($0)) }.count
+        guard group.windows.firstIndex(of: window) != index else { return }
+        let selected = group.selectedWindow
+        group.insertWindow(window, at: index)
+        group.selectedWindow = selected
+    }
+
+    /// The 12 pt pin beside a pinned tab's title, in the secondary tone: it says which tabs reopen, not a status
+    private static func pinMark() -> NSView {
+        let view = NSImageView(image: DesignSymbols.image("pin.fill") ?? NSImage())
+        view.image?.isTemplate = true
+        view.contentTintColor = .secondaryLabelColor
+        view.imageScaling = .scaleProportionallyUpOrDown
+        view.translatesAutoresizingMaskIntoConstraints = false
+        view.widthAnchor.constraint(equalToConstant: 12).isActive = true
+        view.heightAnchor.constraint(equalToConstant: 12).isActive = true
+        view.setAccessibilityLabel(String(localized: "Pinned"))
+        return view
     }
 }
 

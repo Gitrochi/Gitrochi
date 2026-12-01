@@ -2299,3 +2299,5 @@
 "Force push isn't available through the browser. Push without force once SSH answers again." = "Không thể push cưỡng chế qua trình duyệt. Hãy push không cưỡng chế, hoặc khi SSH phản hồi lại.";
 "Couldn't find gitch-browser-push inside Gitrochi." = "Không tìm thấy gitch-browser-push trong Gitrochi.";
 "Google Chrome sign-in" = "Đăng nhập Google Chrome";
+"Pin tab" = "Ghim thẻ";
+"Unpin tab" = "Bỏ ghim thẻ";

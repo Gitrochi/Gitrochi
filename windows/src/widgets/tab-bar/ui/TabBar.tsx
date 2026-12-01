@@ -1,4 +1,4 @@
-import { Menu } from "lucide-react";
+import { Menu, Pin } from "lucide-react";
 import { Settings } from "@/shared/icons";
 import { Plus, X } from "@/shared/icons";
 import { structureGraphMenus } from "@/features/git-menus";
@@ -70,6 +70,7 @@ function Tab({ store, on }: { store: RepoStore; on: boolean }) {
       data-tip={store.path ? store.path : t("New tab")}
     >
       {(store.loading || store.busy) && <Spinner size={11} />}
+      {workspace.isPinned(store) && <Pin size={12} className="tab-pin" aria-label={t("Pinned")} />}
       <span className="ellipsis grow" style={{ fontWeight: on ? 600 : 400 }}>
         {store.path ? store.name : store.loading ? store.loading.title : t("New tab")}
       </span>
@@ -99,7 +100,10 @@ function tabMenu(store: RepoStore): MenuItem[] {
       action,
     });
   };
+  const pinned = workspace.isPinned(store);
   return [
+    { label: pinned ? t("Unpin tab") : t("Pin tab"), disabled: !store.path, onClick: () => workspace.setPinned(store.id, !pinned) },
+    "divider",
     { label: t("Close this tab"), shortcut: store === workspace.active ? "Ctrl+W" : undefined, onClick: closing([store], () => workspace.closeTab(store.id), t("This tab")) },
     { label: t("Close other tabs"), disabled: !others.length, onClick: closing(others, () => workspace.closeOthers(store.id), t("{0} other tabs", others.length)) },
     { label: t("Close all tabs"), onClick: closing(workspace.tabs, () => workspace.closeAll(), t("All {0} tabs", workspace.tabs.length)) },
