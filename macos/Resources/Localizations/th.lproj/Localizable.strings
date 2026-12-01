@@ -2333,3 +2333,5 @@
 "Force push isn't available through the browser. Push without force once SSH answers again." = "ไม่สามารถบังคับพุชผ่านเบราว์เซอร์ได้ ให้พุชแบบไม่บังคับ หรือรอจนกว่า SSH จะตอบสนองอีกครั้ง";
 "Couldn't find gitch-browser-push inside Gitrochi." = "ไม่พบ gitch-browser-push ใน Gitrochi";
 "Google Chrome sign-in" = "การลงชื่อเข้าใช้ Google Chrome";
+"Pin tab" = "ปักหมุดแท็บ";
+"Unpin tab" = "เลิกปักหมุดแท็บ";

@@ -2324,3 +2324,5 @@
 "Force push isn't available through the browser. Push without force once SSH answers again." = "A kényszerített push a böngészőn keresztül nem érhető el. Pusholj kényszerítés nélkül, vagy amikor az SSH újra válaszol.";
 "Couldn't find gitch-browser-push inside Gitrochi." = "A gitch-browser-push nem található a Gitrochiben.";
 "Google Chrome sign-in" = "Google Chrome-bejelentkezés";
+"Pin tab" = "Lap rögzítése";
+"Unpin tab" = "Lap rögzítésének feloldása";

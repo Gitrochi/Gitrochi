@@ -3001,3 +3001,5 @@
 "Force push isn't available through the browser. Push without force once SSH answers again." = "ブラウザ経由では強制プッシュできません。強制せずにプッシュするか、SSH が応答するようになってから行ってください。";
 "Couldn't find gitch-browser-push inside Gitrochi." = "Gitrochi 内に gitch-browser-push が見つかりませんでした。";
 "Google Chrome sign-in" = "Google Chrome のサインイン";
+"Pin tab" = "タブを固定";
+"Unpin tab" = "タブの固定を解除";

@@ -1212,6 +1212,30 @@ export async function runSelfTest(): Promise<boolean> {
     return [shown && closed && before >= 3, `before=${before} after=${workspace.tabs.length} menu=${labels}`];
   });
 
+  // Pinning a tab from its menu: the tab moves in front with the pin mark, and its repository is saved as one that reopens
+  await step("Pin a tab from its context menu", async () => {
+    const other = workspace.newTab();
+    workspace.select(s.id);
+    await until(() => document.querySelectorAll(".tabbar .tab").length === workspace.tabs.length, 3000);
+    const menuOn = (tab: typeof s) => {
+      const el = document.querySelectorAll(".tabbar .tab")[workspace.tabs.indexOf(tab)] as HTMLElement | undefined;
+      el?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 40, clientY: 20 }));
+    };
+    const press = (label: string) => ([...document.querySelectorAll(".menu-item")].find((m) => m.textContent?.includes(label)) as HTMLElement | undefined)?.click();
+    menuOn(s);
+    const offered = await until(() => [...document.querySelectorAll(".menu-item")].some((m) => m.textContent?.includes(t("Pin tab"))), 3000);
+    press(t("Pin tab"));
+    const pinned = await until(() => workspace.isPinned(s) && !!document.querySelector(".tabbar .tab .tab-pin"), 3000);
+    const saved = settings.get<string[]>("pinnedTabs", []).some((path) => samePath(path, s.path));
+    const first = workspace.tabs[0] === s;
+    menuOn(s);
+    await until(() => [...document.querySelectorAll(".menu-item")].some((m) => m.textContent?.includes(t("Unpin tab"))), 3000);
+    press(t("Unpin tab"));
+    const unpinned = await until(() => !workspace.isPinned(s) && !document.querySelector(".tabbar .tab .tab-pin"), 3000);
+    workspace.closeTab(other.id);
+    return [offered && pinned && saved && first && unpinned, `offered=${offered} pinned=${pinned} saved=${saved} first=${first} unpinned=${unpinned}`];
+  });
+
   // 저장소 메뉴의 바뀐 의존 · 의존 규칙 검사(gitch graph diff · check): 메뉴가 켜지고 페이지 · 검사 결과가 나오는지(브라우저는 열지 않는다)
   await step("바뀐 의존 · 의존 규칙 검사(gitch graph)", async () => {
     const reason = await gitch.checkGraph();

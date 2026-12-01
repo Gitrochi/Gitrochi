@@ -2297,3 +2297,5 @@
 "Force push isn't available through the browser. Push without force once SSH answers again." = "Push paksa tidak tersedia lewat browser. Lakukan push tanpa paksa, atau saat SSH merespons lagi.";
 "Couldn't find gitch-browser-push inside Gitrochi." = "gitch-browser-push tidak ditemukan di dalam Gitrochi.";
 "Google Chrome sign-in" = "Masuk Google Chrome";
+"Pin tab" = "Sematkan tab";
+"Unpin tab" = "Lepas sematan tab";

@@ -2481,3 +2481,5 @@
 "Force push isn't available through the browser. Push without force once SSH answers again." = "无法通过浏览器强制推送。请不使用强制推送，或等 SSH 恢复响应后再推送。";
 "Couldn't find gitch-browser-push inside Gitrochi." = "在 Gitrochi 中找不到 gitch-browser-push。";
 "Google Chrome sign-in" = "Google Chrome 登录";
+"Pin tab" = "固定标签页";
+"Unpin tab" = "取消固定标签页";

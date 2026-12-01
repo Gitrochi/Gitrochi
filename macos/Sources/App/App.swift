@@ -144,6 +144,7 @@ struct RepoWindow: View {
                 path = u?.path
                 Workspace.shared.persist()
                 if u != nil { Workspace.shared.storeOpened(store) }
+                Workspace.shared.showPin(store)
             }
             .onChange(of: path) { _, p in
                 // 복원 탭인데 경로가 조금 늦게 들어온 경우: 그때 연다
@@ -248,6 +249,14 @@ struct AppCommands: Commands {
             Button("Create new repository…") { store?.presentInitPanel() }
         }
         // the pages grouped as in the sidebar, ⌘1–⌘8 in its order and Home ⇧⌘H (docs/design.md › App shell, Sidebar)
+        // like a browser's Window › Pin Tab: the system's tab bar has no menu of its own to put it in
+        CommandGroup(before: .windowArrangement) {
+            Button(store?.tabPinned == true ? "Unpin tab" : "Pin tab") {
+                if let store { Workspace.shared.setPinned(store, !store.tabPinned) }
+            }
+            .disabled(store?.url == nil)
+            Divider()
+        }
         CommandMenu("Go") {
             goButtons([.home])
             Divider()

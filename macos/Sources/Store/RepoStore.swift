@@ -134,6 +134,8 @@ final class RepoStore: Identifiable {
 
     // MARK: 로딩 화면
     weak var window: NSWindow?
+    /// The tab's repository is pinned: it stays in front and opens again at launch (see Workspace.setPinned)
+    var tabPinned = false
     var loading: LoadingInfo?
     /// 창이 처음 무엇을 보여 줄지 정했는지(그 전에는 로딩 화면)
     var booted = false

@@ -2326,3 +2326,5 @@
 "Force push isn't available through the browser. Push without force once SSH answers again." = "Tarayıcı üzerinden zorla push kullanılamaz. Zorlamadan push yapın ya da SSH yeniden yanıt verdiğinde deneyin.";
 "Couldn't find gitch-browser-push inside Gitrochi." = "Gitrochi içinde gitch-browser-push bulunamadı.";
 "Google Chrome sign-in" = "Google Chrome oturumu";
+"Pin tab" = "Sekmeyi sabitle";
+"Unpin tab" = "Sekmenin sabitlemesini kaldır";
