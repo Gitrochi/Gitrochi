@@ -5,7 +5,8 @@ import { mkdir, writeFile } from "node:fs/promises";
 
 const [chromePath, html, tmp] = process.argv.slice(2);
 const port = 9400 + Math.floor(Math.random() * 400);
-const chrome = spawn(chromePath, ["--headless=new", `--remote-debugging-port=${port}`, `--user-data-dir=${tmp}/chrome`, "--no-first-run",
+// Headless Chrome may slow a page it treats as hidden; the checks wait on page timers, so keep them running.
+const chrome = spawn(chromePath, ["--headless=new", `--remote-debugging-port=${port}`, `--user-data-dir=${tmp}/chrome`, "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", "--no-first-run",
   "--no-default-browser-check", "--disable-gpu", "--enable-precise-memory-info", "--allow-file-access-from-files", "--use-mock-keychain", "--password-store=basic", "about:blank"], { stdio: "ignore" });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let ws, id = 0;

@@ -12,7 +12,8 @@ const labels = {
   ja: { settings: "グラフ設定", review: "変更レビュー", folders: "フォルダー", copy: "相対パスをコピー", finder: "Finderで表示" },
 };
 const port = 9800 + Math.floor(Math.random() * 300);
-const chrome = spawn(chromePath, ["--headless=new", `--remote-debugging-port=${port}`, `--user-data-dir=${tmp}/locale-chrome`, "--no-first-run",
+// Headless Chrome may slow a page it treats as hidden; the checks wait on page timers, so keep them running.
+const chrome = spawn(chromePath, ["--headless=new", `--remote-debugging-port=${port}`, `--user-data-dir=${tmp}/locale-chrome`, "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", "--no-first-run",
   "--no-default-browser-check", "--disable-gpu", "--allow-file-access-from-files", "--use-mock-keychain", "--password-store=basic", "about:blank"], { stdio: "ignore" });
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 let ws, nextId = 0, navigationId = 0, languageScript;
