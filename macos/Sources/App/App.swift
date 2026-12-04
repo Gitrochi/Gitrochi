@@ -249,13 +249,13 @@ struct AppCommands: Commands {
             Button("Create new repository…") { store?.presentInitPanel() }
         }
         // the pages grouped as in the sidebar, ⌘1–⌘8 in its order and Home ⇧⌘H (docs/design.md › App shell, Sidebar)
-        // like a browser's Window › Pin Tab: the system's tab bar has no menu of its own to put it in
-        CommandGroup(before: .windowArrangement) {
+        // next to New tab: the system's tab bar has no menu of its own to put it in
+        CommandGroup(after: .newItem) {
+            Divider()
             Button(store?.tabPinned == true ? "Unpin tab" : "Pin tab") {
                 if let store { Workspace.shared.setPinned(store, !store.tabPinned) }
             }
             .disabled(store?.url == nil)
-            Divider()
         }
         CommandMenu("Go") {
             goButtons([.home])
