@@ -218,6 +218,7 @@ final class Workspace {
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.terminating = true }
         }
+        TabMenuPin.shared.start()
     }
 
     func register(_ s: RepoStore) {
@@ -271,30 +272,21 @@ extension Workspace {
         set { UserDefaults.standard.set(newValue, forKey: Self.pinnedKey) }
     }
 
-    /// Pins or unpins the tab's repository. A pin belongs to the repository: pinned tabs stay in front of the others
-    /// and are the ones that open again at launch.
+    /// Pins or unpins the tab's repository. A pin belongs to the repository: pinned tabs are the ones that open again
+    /// at launch.
     func setPinned(_ store: RepoStore, _ on: Bool) {
         guard let path = store.url?.path else { return }
         pinnedPaths = pinnedPaths.filter { !RepoStore.samePath($0, path) } + (on ? [path] : [])
         showPin(store)
     }
 
-    /// Marks a tab that has just opened a repository, and moves it in front when that repository is pinned
+    /// Marks a tab whose repository is pinned. The tab stays where it is: moving a window inside the system tab group
+    /// leaves the tab bar's selection on another tab than the one shown, so only the next launch, which opens the
+    /// pinned tabs alone, puts them together.
     func showPin(_ store: RepoStore) {
         let pinned = store.url.map { url in pinnedPaths.contains { RepoStore.samePath($0, url.path) } } ?? false
         store.tabPinned = pinned
-        guard let window = store.window else { return }
-        window.tab.accessoryView = pinned ? Self.pinMark() : nil
-        // during launch the tabs open in their saved order, which is already pinned first
-        guard !RestoreState.shared.active, let group = window.tabGroup else { return }
-        let pinnedWindows = Set(stores.compactMap(\.store).filter(\.tabPinned).compactMap(\.window).map(ObjectIdentifier.init))
-        let others = group.windows.filter { $0 !== window }
-        // a pinned tab goes after the other pinned ones; an unpinned one right after them
-        let index = others.filter { pinnedWindows.contains(ObjectIdentifier($0)) }.count
-        guard group.windows.firstIndex(of: window) != index else { return }
-        let selected = group.selectedWindow
-        group.insertWindow(window, at: index)
-        group.selectedWindow = selected
+        store.window?.tab.accessoryView = pinned ? Self.pinMark() : nil
     }
 
     /// The 12 pt pin beside a pinned tab's title, in the secondary tone: it says which tabs reopen, not a status
@@ -308,6 +300,59 @@ extension Workspace {
         view.heightAnchor.constraint(equalToConstant: 12).isActive = true
         view.setAccessibilityLabel(String(localized: "Pinned"))
         return view
+    }
+}
+
+/// Adds Pin tab / Unpin tab to the system tab bar's context menu. AppKit builds that menu itself and offers no way to
+/// extend it, so this waits for a menu to open and recognises it by the public action of its "Move Tab to New Window"
+/// item; when AppKit changes the menu, the item simply doesn't appear.
+@MainActor
+private final class TabMenuPin: NSObject {
+    static let shared = TabMenuPin()
+    private var added: [NSMenuItem] = []
+    private weak var window: NSWindow?
+
+    func start() {
+        NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { note in
+            MainActor.assumeIsolated { self.opened(note.object as? NSMenu) }
+        }
+        NotificationCenter.default.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main) { note in
+            MainActor.assumeIsolated { self.closed(note.object as? NSMenu) }
+        }
+    }
+
+    private func opened(_ menu: NSMenu?) {
+        guard let menu, added.isEmpty,
+              let move = menu.items.first(where: { $0.action == #selector(NSWindow.moveTabToNewWindow(_:)) }) else { return }
+        // AppKit points the menu's items at the tab that was clicked, which need not be the selected one
+        let window = move.target as? NSWindow
+        guard let window, let store = Workspace.shared.store(for: window), store.url != nil else { return }
+        self.window = window
+        let item = NSMenuItem(title: store.tabPinned ? String(localized: "Unpin tab") : String(localized: "Pin tab"),
+                              action: #selector(toggle), keyEquivalent: "")
+        item.target = self
+        added = [item, .separator()]
+        for (index, entry) in added.enumerated() { menu.insertItem(entry, at: index) }
+    }
+
+    private func closed(_ menu: NSMenu?) {
+        guard let menu, !added.isEmpty else { return }
+        // removed after the chosen item has run, which AppKit does after tracking ends
+        let items = added
+        added = []
+        DispatchQueue.main.async { items.forEach { if $0.menu === menu { menu.removeItem($0) } } }
+    }
+
+    @objc private func toggle() {
+        guard let window, let store = Workspace.shared.store(for: window) else { return }
+        Workspace.shared.setPinned(store, !store.tabPinned)
+    }
+}
+
+extension Workspace {
+    /// The repository tab shown in this window
+    func store(for window: NSWindow) -> RepoStore? {
+        stores.compactMap(\.store).first { $0.window === window }
     }
 }
 
