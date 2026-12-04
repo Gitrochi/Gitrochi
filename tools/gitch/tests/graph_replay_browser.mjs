@@ -6,7 +6,8 @@ import { pathToFileURL } from 'node:url';
 
 const [chromePath, html, tmp] = process.argv.slice(2);
 const port = 9900 + Math.floor(Math.random() * 400);
-const chrome = spawn(chromePath, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${tmp}/replay-chrome`, '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--use-mock-keychain', '--password-store=basic', 'about:blank'], { stdio:'ignore' });
+// Headless Chrome may slow a page it treats as hidden; the checks wait on page timers, so keep them running.
+const chrome = spawn(chromePath, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${tmp}/replay-chrome`, '--disable-background-timer-throttling', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', '--no-first-run', '--no-default-browser-check', '--disable-gpu', '--use-mock-keychain', '--password-store=basic', 'about:blank'], { stdio:'ignore' });
 const sleep = ms => new Promise(resolve=>setTimeout(resolve,ms));
 let ws, sequence=0;
 const pending=new Map(), errors=[], externalRequests=[];
