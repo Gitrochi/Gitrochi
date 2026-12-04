@@ -50,7 +50,7 @@ test_mcp_protocol_errors() {
     "$(mcpt_call 3 missing)" '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"status","arguments":[1]}}' \
     '{"jsonrpc":"2.0","method":"nope/notification"}' '   ' '{"jsonrpc":"2.0","id":5,"method":"ping"}'
   assert_ok
-  assert_eq "$(printf '%s\n' "$OUT" | jq -c 'select(.id == null) | .error.code' | tr '\n' ' ')" '-32700 -32600 ' 'parse error, then invalid request'
+  assert_eq "$(printf '%s\n' "$OUT" | jq -c 'select(.id == null) | .error.code' | tr -d '\r' | tr '\n' ' ')" '-32700 -32600 ' 'parse error, then invalid request'
   assert_eq "$(mcpt_response '"a"' | jq -r '.error.code')" -32601
   assert_eq "$(mcpt_response 3 | jq -r '.error.code')" -32602
   assert_eq "$(mcpt_response 4 | jq -r '.error.code')" -32602
@@ -104,11 +104,12 @@ test_mcp_repository_argument() {
 
 test_mcp_commit_stages_the_given_files_under_the_lock() {
   mcpt_alice_repo
-  echo a > a.txt; echo b > b.txt; mkdir -p 'dir with space'; echo c > 'dir with space/*.txt'; echo d > 'dir with space/other.txt'
+  # [ab] is a pathspec pattern that Windows file names allow (unlike *): taken as a pattern it would also stage a.txt
+  echo a > a.txt; echo b > b.txt; mkdir -p 'dir with space'; echo c > 'dir with space/[ab].txt'; echo d > 'dir with space/a.txt'
   mcpt_session "$MCPT_INIT" \
     "$(mcpt_call 1 commit '{"title":"feat: add a","body":"- why a","files":["a.txt"]}')" \
     "$(mcpt_call 2 commit '{"title":"nothing staged"}')" \
-    "$(mcpt_call 3 commit '{"title":"feat: literal path","files":["dir with space/*.txt"]}')" \
+    "$(mcpt_call 3 commit '{"title":"feat: literal path","files":["dir with space/[ab].txt"]}')" \
     "$(mcpt_call 4 commit '{"title":"x","files":["a.txt"],"all":true}')" \
     "$(mcpt_call 5 commit '{"title":"x","files":"a.txt"}')" \
     "$(mcpt_call 6 commit '{"body":"no title"}')" \
@@ -122,8 +123,8 @@ test_mcp_commit_stages_the_given_files_under_the_lock() {
   assert_eq "$(mcpt_error_flag 7)" false "$(mcpt_text 7)"
   assert_eq "$(git log --format=%s | tr '\n' '|')" 'chore: the rest|feat: literal path|feat: add a|init|'
   assert_eq "$(git show --name-only --format= HEAD~2)" a.txt
-  assert_eq "$(git show --name-only --format= HEAD~1)" 'dir with space/*.txt' 'the path is taken literally'
-  assert_eq "$(git show --name-only --format= HEAD | tr '\n' '|')" 'b.txt|dir with space/other.txt|'
+  assert_eq "$(git show --name-only --format= HEAD~1)" 'dir with space/[ab].txt' 'the path is taken literally'
+  assert_eq "$(git show --name-only --format= HEAD | tr '\n' '|')" 'b.txt|dir with space/a.txt|'
   assert_eq "$(git log -1 --format=%b HEAD~2 | head -1)" '- why a'
   assert_eq "$(git log --format=%ae -3 | sort -u)" alice@example.com 'commits use the locked account'
 }
