@@ -829,13 +829,17 @@ select_account() {   # 인자가 없으면 번호로 고르기
 # ================= 주소 / 계정 판단 =================
 
 # 주소 → U_HOST(실제 서버) U_ALIAS(별칭 주소면) U_PATH(owner/repo) U_OWNER U_KIND(ssh|https|local)
+#        HTTPS 면 U_USER(주소의 사용자 이름) U_SCHEME U_HOSTPORT 도
 parse_url() {
-  local u="$1" rest hp h="" p=""
-  U_HOST=""; U_ALIAS=""; U_PATH=""; U_OWNER=""; U_KIND=""
+  local u="$1" rest hp h="" p="" ui=""
+  U_HOST=""; U_ALIAS=""; U_PATH=""; U_OWNER=""; U_KIND=""; U_USER=""; U_SCHEME=""; U_HOSTPORT=""
   case "$u" in
     http://*|https://*)
-      rest=${u#*://}; hp=${rest%%/*}; hp=${hp##*@}; h=${hp%%:*}
+      rest=${u#*://}; hp=${rest%%/*}
+      case "$hp" in *@*) ui=${hp%@*} ;; esac
+      hp=${hp##*@}; h=${hp%%:*}
       case "$rest" in */*) p=${rest#*/} ;; *) p="" ;; esac
+      U_SCHEME=${u%%://*}; U_HOSTPORT=$(lower "$hp"); U_USER=$ui
       U_KIND=https ;;
     ssh://*|git+ssh://*|ssh+git://*)
       rest=${u#*://}; hp=${rest%%/*}; hp=${hp##*@}; h=${hp%%:*}
@@ -865,9 +869,36 @@ parse_url() {
   fi
   p=${p%.git}
   canon_host "$h"; h=$CH
-  if find_alias "$h"; then U_ALIAS=${B_ALIAS[$BI]}; U_HOST=${B_HOST[$BI]}; else U_HOST=$h; fi
+  if find_alias "$h"; then U_ALIAS=${B_ALIAS[$BI]}; U_HOST=${B_HOST[$BI]}
+  else
+    U_HOST=$h
+    # An HTTPS address that names the account (https://<account>@<server>/...) stands for that account's
+    # binding, the way the SSH alias does: git asks the credential helper for that user only.
+    # An address that carries a password never counts.
+    if [ "$U_KIND" = https ] && [ -n "$ui" ] && [ "${ui#*:}" = "$ui" ] && find_https_binding "$h" "$ui"; then
+      U_ALIAS=${B_ALIAS[$BI]}
+    fi
+  fi
   U_PATH=$p; U_OWNER=${p%%/*}
   return 0
+}
+
+find_https_binding() {   # $1 server $2 user named in an HTTPS address → BI (a binding that uses its own login)
+  local h u i=0; h=$(lower "$1"); u=$(lower "$2")
+  while [ $i -lt ${#B_ACC[@]} ]; do
+    if [ "${B_LOGIN[$i]}" = "${B_ACC[$i]}" ] && [ "$(lower "${B_HOST[$i]}")" = "$h" ] && [ "$(lower "${B_ACC[$i]}")" = "$u" ]; then
+      BI=$i; return 0
+    fi
+    i=$((i+1))
+  done
+  return 1
+}
+
+account_url_hint() {   # $1 push address $2 account $3 alias $4 server → the address form gitch wants, in the same transport
+  case "$1" in
+    http://*|https://*) printf 'https://%s@%s/... 또는 git@%s:...' "$2" "$4" "$3" ;;
+    *) printf 'git@%s:...' "$3" ;;
+  esac
 }
 
 folder_account() {   # $1 폴더 → FA (가장 깊게 맞는 기본 폴더의 계정)
@@ -1210,7 +1241,7 @@ use_cmd() {
     else die "계정을 자동으로 정할 수 없습니다. gitch use <계정>  (계정: $(account_names))"; fi
   fi
   set_account "$acc" || exit 1
-  local url path up upath
+  local url path up upath new
   url=$R_URL
   if [ -n "$url" ] && parse_url "$url"; then
     if ! find_binding "$SA_ID" "$U_HOST"; then
@@ -1219,10 +1250,16 @@ use_cmd() {
     fi
     SA_ALIAS=${B_ALIAS[$BI]}
     path=$U_PATH
-    git remote set-url origin "git@$SA_ALIAS:$path.git"
+    new="git@$SA_ALIAS:$path.git"
+    # An HTTPS origin that names an account (https://<account>@<server>/...) was chosen on purpose, usually
+    # because only 443 gets through; keep it on HTTPS under the new account. Plain HTTPS clones still move to SSH.
+    if [ "$U_KIND" = https ] && [ -n "$U_USER" ] && [ "${U_USER#*:}" = "$U_USER" ] && [ "${B_LOGIN[$BI]}" = "$SA_ID" ]; then
+      new="$U_SCHEME://$SA_ID@$U_HOSTPORT/$path.git"
+    fi
+    git remote set-url origin "$new"
     if [ -n "$(git config --get remote.origin.pushurl)" ]; then
       git config --unset-all remote.origin.pushurl
-      git config remote.origin.pushurl "git@$SA_ALIAS:$path.git"
+      git config remote.origin.pushurl "$new"
     fi
     up=$(git config --get remote.upstream.url)
     if [ -n "$up" ] && parse_url "$up" && [ "$U_HOST" = "${B_HOST[$BI]}" ]; then
@@ -1230,7 +1267,7 @@ use_cmd() {
       git remote set-url upstream "git@$SA_ALIAS:$upath.git"
     fi
     ok "이 저장소를 $SA_ID 계정으로 전환했습니다."
-    say "  remote: git@$SA_ALIAS:$path.git$( [ "${B_LOGIN[$BI]}" != "$SA_ID" ] && printf '  (로그인: %s)' "${B_LOGIN[$BI]}")"
+    say "  remote: $new$( [ "${B_LOGIN[$BI]}" != "$SA_ID" ] && printf '  (로그인: %s)' "${B_LOGIN[$BI]}")"
   elif [ -n "$url" ]; then
     ok "이 저장소의 커밋 작성자를 $SA_ID 으로 설정했습니다. (원격이 로컬 경로: $url)"
   else
@@ -1982,12 +2019,12 @@ hook_check_target() {   # $1 주소 $2 서버 $3 주소 별칭
   want=${B_ALIAS[$BI]}
   if [ -z "$ua" ]; then
     err "✘ [gitch] 별칭 없는 주소로는 push 할 수 없습니다: $url"
-    err "  이 저장소는 $R_ACC 계정(git@$want:...)으로 push 합니다. 해결: gitch use $R_ACC"
+    err "  이 저장소는 $R_ACC 계정($(account_url_hint "$url" "$R_ACC" "$want" "$h"))으로 push 합니다. 해결: gitch use $R_ACC"
     return 1
   fi
   if [ "$(lower "$ua")" != "$(lower "$want")" ]; then
     err "✘ [gitch] 이 저장소는 $R_ACC 계정 전용입니다. ($R_NOTE)"
-    err "  push 주소: $url  (필요: git@$want:...)"
+    err "  push 주소: $url  (필요: $(account_url_hint "$url" "$R_ACC" "$want" "$h"))"
     err "  해결: gitch use $R_ACC"
     return 1
   fi
@@ -2151,7 +2188,7 @@ status_cmd() {
     [ "$email" != "$want" ] && warns+=("커밋 작성자(${email:-없음})가 $R_ACC($want)와 다릅니다 → gitch use $R_ACC")
     if [ -n "$PU_URL" ] && [ -z "$push_acc" ] && [ "$R_URL_KIND" != local ]; then
       if [ -z "$R_ALIAS" ]; then warns+=("$R_ACC 계정에는 ${R_HOST:-이 서버} 가 없습니다 → 계정을 확인하고 gitch use <계정>")
-      else warns+=("push 주소($PU_URL)가 $R_ACC 계정 주소(git@$R_ALIAS:...)가 아닙니다 → gitch use $R_ACC"); fi
+      else warns+=("push 주소($PU_URL)가 $R_ACC 계정 주소($(account_url_hint "$PU_URL" "$R_ACC" "$R_ALIAS" "$R_HOST"))가 아닙니다 → gitch use $R_ACC"); fi
     fi
   fi
   [ -n "$R_LOCK_UNKNOWN" ] && warns+=("잠금 계정 '$R_LOCK' 이 설정에 없습니다 → gitch use <계정>")
@@ -2276,7 +2313,7 @@ preflight_cmd() {   # 작업/커밋/push 전 한 번에 점검 → PREFLIGHT=OK|
     elif [ "$R_URL_KIND" = local ]; then pf_add OK remote "원격이 로컬 경로입니다: $PU_URL"
     elif [ -z "$R_ALIAS" ]; then pf_add STOP no_binding "$R_ACC 계정에는 $R_HOST 서버가 없습니다 → 계정을 확인하세요."
     elif [ -z "$PU_ALIAS" ] || [ "$(lower "$PU_ALIAS")" != "$(lower "$R_ALIAS")" ]; then
-      pf_add STOP push_url "push 주소($PU_URL)가 $R_ACC 계정 주소(git@$R_ALIAS:...)가 아닙니다 → gitch use $R_ACC"
+      pf_add STOP push_url "push 주소($PU_URL)가 $R_ACC 계정 주소($(account_url_hint "$PU_URL" "$R_ACC" "$R_ALIAS" "$R_HOST"))가 아닙니다 → gitch use $R_ACC"
     else
       push_acc=$R_ACC
       pf_add OK remote "push 계정: $R_ACC ($PU_URL)"
