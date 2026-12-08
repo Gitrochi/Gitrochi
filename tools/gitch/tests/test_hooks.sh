@@ -215,3 +215,38 @@ G
   echo "LEAKME" > x.txt; git add x.txt
   run git commit -q -m leak; assert_fail; assert_out "gitleaks RuleID:"; assert_out "fake-rule"
 }
+
+# HTTPS remotes that name the account (https://<account>@<server>/...) count as that account's address,
+# for networks that only let 443 through. Without the name, with a password, or with another name they don't.
+https_repo() {   # carol-locked repository whose origin is $1 → cd
+  mk_config; install_quiet
+  mk_repo "$T/corp-app" "$1"
+  cd "$T/corp-app" || fail cd
+  gitch use carol >/dev/null 2>&1 || fail "gitch use carol 실패"
+}
+
+test_https_remote_naming_the_account_is_accepted() {
+  https_repo "https://carol@gitlab.example.com/grp/app.git"
+  assert_eq "$(git config --get remote.origin.url)" "https://carol@gitlab.example.com/grp/app.git" "gitch use keeps the HTTPS address"
+  run gitch preflight --no-fetch; assert_out "push 계정: carol"; assert_no_out "PREFLIGHT=STOP"
+  run gitch _hook pre-push origin "https://carol@gitlab.example.com/grp/app.git" </dev/null; assert_ok "the hook lets the account's HTTPS address through"
+  run gitch use carol; assert_ok
+  assert_eq "$(git config --get remote.origin.url)" "https://carol@gitlab.example.com/grp/app.git" "applying the same account again keeps HTTPS"
+}
+
+test_https_remote_without_the_account_is_blocked() {
+  https_repo "https://carol@gitlab.example.com/grp/app.git"
+  run gitch _hook pre-push origin "https://gitlab.example.com/grp/app.git" </dev/null
+  assert_fail "no name in the address"; assert_out "별칭 없는 주소"; assert_out "https://carol@gitlab.example.com/..."
+  run gitch _hook pre-push origin "https://carol:secret@gitlab.example.com/grp/app.git" </dev/null
+  assert_fail "a password in the address never counts"
+  run gitch _hook pre-push origin "https://alice@gitlab.example.com/grp/app.git" </dev/null
+  assert_fail "another account's name"
+  git config remote.origin.url "https://alice@gitlab.example.com/grp/app.git"
+  run gitch preflight --no-fetch; assert_out "PREFLIGHT=STOP"; assert_out "https://carol@gitlab.example.com/..."
+}
+
+test_plain_https_clone_still_moves_to_ssh() {
+  https_repo "https://gitlab.example.com/grp/app.git"
+  assert_eq "$(git config --get remote.origin.url)" "git@gitlab-carol:grp/app.git" "a plain HTTPS address becomes the SSH alias as before"
+}
