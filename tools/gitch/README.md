@@ -123,7 +123,7 @@ GitHub 브라우저 로그인은 공식 [GitHub CLI의 웹 인증](https://cli.g
 |---|---|
 | 계정 | 커밋 작성자(이름/이메일) + 서버 목록. `host = github.com` / `host = gitlab.example.com:2222` |
 | 별칭 | 계정마다 SSH 별칭(`github-<계정>`, `gitlab-<계정>`)과 키(`~/.ssh/id_ed25519_<계정>`)를 쓴다 |
-| 잠금 | `gitch use/clone` 이 저장소에 계정을 기록(`gitch.account`)하고 주소를 별칭으로 바꾼다 |
+| 잠금 | `gitch use/clone` records the account (`gitch.account`) and configures the remote address. |
 | 자동 규칙 | 폴더(`~/Develop/<계정>`), 조직(`github.com/<조직>`), 주소 소유자, 서버(계정이 하나뿐인 서버)로 계정을 고름 |
 | 검사 훅 | git 전역 설정 훅(`hook.gitch-*`) + 저장소 보조 훅(Apple git 대비) |
 
@@ -152,6 +152,12 @@ gitch overlap --watch      # 여러 워크트리의 같은 파일 · 연결된 �
 gitch move src/api src/network --plan  # 이동할 경로와 연결된 코드의 변경 계획
 gitch module audit --strict # npm 선언에 없는 정적 import가 있으면 실패
 gitch report --today       # 오늘 누가(사람/claude/codex) 어디에 무엇을 커밋/push 했나
+```
+
+Include the configured account username in the URL to clone over HTTPS and keep an HTTPS origin. Git uses its credential helper for authentication. SSH URLs, shorthand, and web URLs without a username use the configured SSH alias.
+
+```bash
+gitch clone https://alice@gitlab.example.com/group/project.git
 ```
 
 `gitch help` 는 자주 쓰는 명령을 묶음별로 한 줄씩 보여 준다(나머지는 이름만). `--json` 은 status / ck / preflight / scan / doctor / list / audit / overlap / move / module audit / report / graph / logo 에 있다.

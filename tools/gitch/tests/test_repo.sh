@@ -69,6 +69,72 @@ test_clone_gitlab_url_picks_single_account() {
   assert_eq "$(git -C "$HOME/Develop/corp/app" config user.email)" "carol@corp.example"
 }
 
+test_clone_ssh_url_uses_account_alias() {
+  mk_config; install_quiet
+  mk_remote_seeded gitlab-carol grp/sub/app
+  run gitch clone 'ssh://git@gitlab.example.com:2222/grp/sub/app.git' "$T/app"; assert_ok
+  assert_eq "$(git -C "$T/app" config remote.origin.url)" "git@gitlab-carol:grp/sub/app.git"
+  assert_eq "$(git -C "$T/app" config gitch.account)" "carol"
+}
+
+map_https_clone_to_fixture() {
+  local remote
+  remote=$(git -C "$2" rev-parse --absolute-git-dir) || fail "Cannot resolve HTTPS clone fixture"
+  # Redirect only this exact URL in the test's temporary HOME.
+  git config --global protocol.https.allow never
+  git config --global --add "url.$remote.insteadOf" "$1"
+}
+
+test_clone_qualified_https_preserves_port_and_path() {
+  mk_config; install_quiet
+  mk_remote_seeded https-source grp/sub/app
+  local url='https://carol@gitlab.example.com:8443/grp/sub/app.git'
+  map_https_clone_to_fixture "$url" "$FAKE_REMOTES/https-source/grp/sub/app.git"
+  run gitch clone carol "$url" "$T/app"; assert_ok
+  assert_eq "$(git -C "$T/app" config remote.origin.url)" "$url"
+  assert_eq "$(git -C "$T/app" config gitch.account)" "carol"
+  assert_eq "$(git -C "$T/app" config user.email)" "carol@corp.example"
+}
+
+test_clone_qualified_https_account_overrides_automatic_rules() {
+  mk_config
+  git config -f "$HOME/.config/gitch/config" org.github.com/bob.account bob
+  install_quiet
+  mk_remote_seeded https-source bob/app
+  local url='https://alice@github.com/bob/app.git' dest="$T/app"
+  map_https_clone_to_fixture "$url" "$FAKE_REMOTES/https-source/bob/app.git"
+  cd "$HOME/Develop/bob" || fail cd
+  run gitch clone "$url" "$dest"; assert_ok
+  assert_eq "$(git -C "$dest" config remote.origin.url)" "$url"
+  assert_eq "$(git -C "$dest" config gitch.account)" "alice"
+}
+
+test_clone_qualified_https_rejects_different_explicit_account() {
+  mk_config; install_quiet
+  git config --global protocol.https.allow never
+  mk_remote_seeded github-bob alice/app
+  run gitch clone bob 'https://alice@github.com/alice/app.git' "$T/app"; assert_fail
+  assert_out "The HTTPS username must match the selected account"
+  assert_no_out "→ git clone"
+  assert_no_out "transport 'https' not allowed"
+  [ ! -e "$T/app" ] || fail "Account mismatch created a clone"
+  [ ! -s "$FAKE_REMOTES/.log" ] || fail "Account mismatch contacted the SSH remote"
+}
+
+test_clone_https_rejects_inline_password_without_logging_it() {
+  mk_config; install_quiet
+  git config --global protocol.https.allow never
+  mk_remote_seeded gitlab-carol grp/app
+  local password='fixture-only-password'
+  run gitch clone "https://carol:$password@gitlab.example.com/grp/app.git" "$T/app"; assert_fail
+  assert_out "Remove the password from the HTTPS clone URL."
+  assert_no_out "$password"
+  assert_no_out "→ git clone"
+  assert_no_out "transport 'https' not allowed"
+  [ ! -e "$T/app" ] || fail "Password-bearing URL created a clone"
+  [ ! -s "$FAKE_REMOTES/.log" ] || fail "Password-bearing URL contacted the SSH remote"
+}
+
 test_clone_browser_page_address_uses_its_repository() {
   mk_config; install_quiet
   mk_remote_seeded github-alice alice/app

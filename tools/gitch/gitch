@@ -1342,7 +1342,7 @@ default_branch() {   # $1 원격 → 기본 브랜치 이름
 
 clone_cmd() {   # [계정] <저장소|주소> [폴더]
   need_config
-  local acc="" input target host="" path name dest fdir
+  local acc="" input target host="" path name dest fdir https_hostport="" remote
   if is_account "$1"; then acc="$1"; shift; fi
   input="$1"; target="$2"
   if [ -z "$input" ]; then
@@ -1353,7 +1353,15 @@ clone_cmd() {   # [계정] <저장소|주소> [폴더]
 
   if parse_url "$input"; then
     host=$U_HOST; path=$U_PATH
-    if [ -z "$acc" ]; then
+    if [ "$U_SCHEME" = https ] && [ -n "$U_USER" ]; then
+      [ "${U_USER#*:}" = "$U_USER" ] || die "Remove the password from the HTTPS clone URL."
+      find_https_binding "$host" "$U_USER" || die "The HTTPS username must match a configured account for $host."
+      if [ -n "$acc" ] && [ "$acc" != "${B_ACC[$BI]}" ]; then
+        die "The HTTPS username must match the selected account '$acc'."
+      fi
+      acc=${B_ACC[$BI]}
+      https_hostport=$U_HOSTPORT
+    elif [ -z "$acc" ]; then
       derive_account . && acc=$D_ACC
       [ -n "$acc" ] && say "ℹ 계정 자동 선택: $acc ($D_NOTE)"
     fi
@@ -1391,13 +1399,15 @@ clone_cmd() {   # [계정] <저장소|주소> [폴더]
   fi
   [ -e "$dest" ] && die "이미 있습니다: $dest"
   mkdir -p "$(dirname "$dest")" || die "폴더를 만들 수 없습니다: $(dirname "$dest")"
+  remote="git@$SA_ALIAS:$path.git"
+  [ -z "$https_hostport" ] || remote="https://$SA_ID@$https_hostport/$path.git"
   net_env
-  say "→ git clone git@$SA_ALIAS:$path.git $(tilde "$dest")"
-  if git clone "git@$SA_ALIAS:$path.git" "$dest"; then
+  say "→ git clone $remote $(tilde "$dest")"
+  if git clone "$remote" "$dest"; then
     ok "'$(tilde "$dest")' 를 $SA_ID 계정으로 clone 했습니다."
     lock_repo "$dest"
     CLONED_DIR="$dest"
-    (cd "$dest" && log_action clone "account=$SA_ID" "url=git@$SA_ALIAS:$path.git")
+    (cd "$dest" && log_action clone "account=$SA_ID" "url=$remote")
   else
     die "clone 실패. 'gitch doctor' 로 연결 상태를 확인하거나, 저장소 경로와 접근 권한을 확인하세요."
   fi
@@ -22941,11 +22951,13 @@ gitch test unit'
 
     clone) H_GROUP='get'; H_TIER='main'
       H_USAGE='gitch clone [계정] <저장소|주소> [폴더]'
-      H_DESC='계정을 정해 clone 하고 저장소를 그 계정으로 잠근다 (계정은 폴더/조직/주소 규칙으로 자동, 계정 폴더에 받음).'
+      H_DESC='계정을 정해 clone 하고 저장소를 그 계정으로 잠근다 (계정은 폴더/조직/주소 규칙으로 자동, 계정 폴더에 받음).
+Include the configured account username in the URL to clone over HTTPS.'
       H_SUM='계정으로 clone + 잠금 (규칙으로 계정 자동, 계정 폴더에 받음)'
       H_WRITES='새 폴더에 저장소를 만듦'; H_NET='원격에서 clone'
       H_EX='gitch clone myorg/app
-gitch clone alice https://github.com/myorg/app.git work/app' ;;
+gitch clone alice https://github.com/myorg/app.git work/app
+gitch clone https://alice@github.com/myorg/app.git' ;;
     fork) H_GROUP='get'; H_TIER='main'
       H_USAGE='gitch fork [계정] <원본 owner/repo|주소> [폴더]'
       H_DESC='GitHub 저장소를 포크하고 clone 한 뒤 원본을 upstream 으로 연결한다.'
