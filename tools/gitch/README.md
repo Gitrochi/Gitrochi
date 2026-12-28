@@ -594,7 +594,7 @@ gitch ai --no-mcp    # unregister it; the rules, the skill and the Bash guard st
 
 - runs `claude mcp add-json --scope user gitch '{"type":"stdio","command":"~/bin/gitch","args":["mcp"]}'`. On Windows the command is Git Bash with the script. `GITCH_CLAUDE` picks the `claude` command; without one, gitch prints the command to run yourself.
 - adds a `PreToolUse` hook with the matcher `mcp__gitch__.*` that runs `gitch guard --claude`.
-- allows the 12 tools as `mcp__gitch__<tool>`.
+- allows the 13 tools as `mcp__gitch__<tool>`.
 
 Without `--mcp`, `gitch ai` writes `settings.json` byte for byte as before and never calls `claude`. `--no-mcp` puts the file back exactly.
 
@@ -607,11 +607,12 @@ Without `--mcp`, `gitch ai` writes `settings.json` byte for byte as before and n
 | `push`, `pull`, `continue` | `gitch p [--dry-run]`, `gitch pl`, `gitch continue` | no force push |
 | `branch` | `gitch b <name>` | the name is checked with `git check-ref-format --branch` |
 | `pr_create` | `gitch pr --title ... [--body] [--base] [--draft]` | the account's own `gh` login |
+| `issue_create` | `gitch issue create --title ... [--body] [--label]... [--assignee]...` | the account's own `gh` login, or `glab` signed in as that account |
 | `test` | `gitch test [suite] [--affected] --summary` | never `--yes` |
 
 - Every tool takes an optional `repository`. It is absolute, or relative to the project folder (`CLAUDE_PROJECT_DIR`, or the folder the server starts in). Without it, the tool acts on the project folder.
 - Each call runs this gitch as a child with stdin closed and `GITCH_ACTOR` set from the client's name (`claude`, `codex`, ...). The account lock, the hooks (author, secrets, big files, force push), the non-interactive rules and `gitch report` behave as they do for an agent's shell. A `[gitch]` refusal comes back as `isError: true` with gitch's own message.
-- The guard decides `mcp__gitch__push` like `gitch p` and `mcp__gitch__pr_create` like `gitch pr`, under the same push policy. It reads the folder from the tool's `repository`, or from the project folder. The plugin form of the name (`mcp__plugin_gitch_gitch__…`) counts too.
+- The guard decides `mcp__gitch__push` like `gitch p`, `mcp__gitch__pr_create` like `gitch pr` and `mcp__gitch__issue_create` like `gitch issue create`, under the same push policy. It reads the folder from the tool's `repository`, or from the project folder. The plugin form of the name (`mcp__plugin_gitch_gitch__…`) counts too.
 - The server's instructions name only the project folder's repository, branch and locked account, plus the push policy. They replace the static rules text for agents that connect, and other accounts and emails stay out.
 - The prompts `commit` and `pr` appear in Claude Code as `/mcp__gitch__commit` and `/mcp__gitch__pr`.
 - Force push, amend, undo, unlocking, changing accounts, restoring rescue points and trusting flow files are not tools. They stay with the user in a terminal.

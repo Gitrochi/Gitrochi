@@ -3869,7 +3869,11 @@ AWKEOF
 # ================= PR / MR / CI =================
 
 oneline() { printf '%s' "$1" | tr '\r\n' '  ' | sed 's/  */ /g'; }
-urlenc() { printf '%s' "$1" | sed -e 's/%/%25/g' -e 's/ /%20/g' -e 's/&/%26/g' -e 's/#/%23/g' -e 's/+/%2B/g' -e 's/?/%3F/g'; }
+urlenc() {   # sed works line by line, so the line breaks of a longer text are encoded afterwards
+  local v nl=$'\n'
+  v=$(printf '%s' "$1" | sed -e 's/%/%25/g' -e 's/ /%20/g' -e 's/&/%26/g' -e 's/#/%23/g' -e 's/+/%2B/g' -e 's/?/%3F/g')
+  printf '%s' "${v//$nl/%0A}"
+}
 
 pr_target() {   # PR 대상 → PT_REPO PT_HEAD PT_BASE_REMOTE
   local up
@@ -5585,7 +5589,7 @@ JQ_CLAUDE_REMOVE='
   | (if .permissions == {} then del(.permissions) else . end)'
 # gitch ai --mcp: the MCP tools Claude Code may call without asking, like the gitch commands above.
 # The guard hook (matcher below) still asks for pushes and pull requests by the aiPush policy.
-CLAUDE_MCP_ALLOW='["mcp__gitch__status","mcp__gitch__preflight","mcp__gitch__pr_status","mcp__gitch__ci","mcp__gitch__rescue_list","mcp__gitch__commit","mcp__gitch__push","mcp__gitch__pull","mcp__gitch__branch","mcp__gitch__continue","mcp__gitch__pr_create","mcp__gitch__test"]'
+CLAUDE_MCP_ALLOW='["mcp__gitch__status","mcp__gitch__preflight","mcp__gitch__pr_status","mcp__gitch__ci","mcp__gitch__rescue_list","mcp__gitch__commit","mcp__gitch__push","mcp__gitch__pull","mcp__gitch__branch","mcp__gitch__continue","mcp__gitch__pr_create","mcp__gitch__issue_create","mcp__gitch__test"]'
 JQ_CLAUDE_MCP='
   .hooks.PreToolUse += [{"matcher": "mcp__gitch__.*", "hooks": [{"type": "command", "command": $cmd, "timeout": 15}]}]
   | .permissions.allow = reduce $mcp[] as $x (.permissions.allow; if any(.[]; . == $x) then . else . + [$x] end)'
@@ -5823,6 +5827,10 @@ g_push_check() {   # $1 설명 $2 원격 $3.. 올라갈 브랜치 (빈 값 = 알
 g_pr_check() {   # PR/MR 생성: allow 가 아니면 확인
   [ "$(g_push_mode)" = allow ] && return 0
   g_decide ask "$1 — PR/MR 을 만들기 전에 사용자 확인을 받습니다."
+}
+g_issue_check() {   # an issue is public like a pull request, so it follows the same aiPush policy
+  [ "$(g_push_mode)" = allow ] && return 0
+  g_decide ask "$1 — opens an issue on the server; asking the user first."
 }
 
 guard_env() {   # NAME=값
@@ -6153,6 +6161,7 @@ guard_gitch() {
         g_decide ask "강제 push(원격의 기존 커밋 덮어쓰기)입니다. 사용자 확인이 필요합니다."
       else g_push_check "gitch $sub" origin "$(g_cur_branch)"; fi ;;
     pr|mr) case "${rest[0]:-}" in status|view|list) ;; *) g_pr_check "gitch $sub" ;; esac ;;
+    issue) case "${rest[0]:-}" in create|new) g_issue_check "gitch issue create" ;; esac ;;
     work|w) guard_gitch_work "${rest[@]}" ;;
     fix) { g_in_list --yes "${rest[@]}" || g_in_list -y "${rest[@]}"; } && g_decide ask "push 안 한 커밋의 작성자를 고칩니다 (기록 다시 쓰기)." ;;
     undo) g_decide ask "마지막 커밋을 취소합니다. 사용자가 요청한 경우에만 하세요." ;;
@@ -6310,6 +6319,7 @@ guard_mcp() {   # $1 tool name (mcp__<server>__<tool>) $2 its repository argumen
   case "$name" in
     push) GW=(gitch p) ;;
     pr_create) GW=(gitch pr) ;;
+    issue_create) GW=(gitch issue create) ;;
     *) return 0 ;;
   esac
   guard_simple
@@ -6403,6 +6413,14 @@ read -r -d '' MCP_TOOLS <<EOF
      "body": {"type": "string", "description": "The description; follow the repository's pull request template when it has one."},
      "base": {"type": "string", "description": "Target branch. Defaults to the default branch."},
      "draft": {"type": "boolean", "description": "Open it as a draft."}}, "required": ["title"], "additionalProperties": false},
+   "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true}},
+  {"name": "issue_create", "title": "Open an issue",
+   "description": "Open an issue on the repository's GitHub or GitLab server with the repository account's own login, and return its number and address. Asks the user first unless the user's push policy allows it.",
+   "inputSchema": {"type": "object", "properties": {$MCP_REPO_PROP,
+     "title": {"type": "string", "minLength": 1, "description": "The issue title."},
+     "body": {"type": "string", "description": "The description; follow the repository's issue template when it has one."},
+     "labels": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "Labels that already exist on the server."},
+     "assignees": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "Logins to assign."}}, "required": ["title"], "additionalProperties": false},
    "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true}},
   {"name": "test", "title": "Run tests",
    "description": "Run the repository's gitch flow tests (.gitch/flow.yml) and return a short summary. Without suite, only the tests affected by the current changes run. Zero tests run or an undecided result is not a pass.",
@@ -6543,6 +6561,19 @@ mcp_tool_pr_create() {
   mcp_run "$MCP_DIR" "$@"
   mcp_finish
 }
+mcp_tool_issue_create() {
+  local args="$1" title body v
+  title=$(mcp_arg "$args" title); body=$(mcp_arg "$args" body)
+  [ -n "$title" ] || { mcp_result true "title is required"; return; }
+  printf '%s' "$args" | jq -e '[(.labels // []), (.assignees // [])] | all(type == "array" and all(.[]; type == "string" and length > 0))' >/dev/null \
+    || { mcp_result true "labels and assignees must be lists of names"; return; }
+  set -- issue create --title "$title" --json
+  [ -n "$body" ] && set -- "$@" --body "$body"
+  while IFS= read -r -d '' v; do set -- "$@" --label "$v"; done < <(printf '%s' "$args" | jq -j '(.labels // [])[] | ., "\u0000"')
+  while IFS= read -r -d '' v; do mcp_word "$v" assignee || return; set -- "$@" --assignee "$v"; done < <(printf '%s' "$args" | jq -j '(.assignees // [])[] | ., "\u0000"')
+  mcp_run "$MCP_DIR" "$@"
+  mcp_finish
+}
 mcp_tool_test() {   # never --yes: steps that wait for a person stay with the person
   local suite affected
   suite=$(mcp_arg "$1" suite); affected=$(mcp_arg "$1" affected)
@@ -6584,7 +6615,7 @@ mcp_instructions() {   # what the agent needs to know, for the folder the server
     *) policy="Every push and new pull request asks the user first." ;;
   esac
   printf '%s\n' "gitch manages several Git accounts on this computer: each repository is locked to one account, and commits and pushes are checked for the author, secrets, big files and force pushes." \
-    "Use these tools for Git work in place of git or gitch commands: status and preflight before acting, commit with one topic's files at a time, push, pr_create, pull and continue for updates and conflicts, test for the affected tests." \
+    "Use these tools for Git work in place of git or gitch commands: status and preflight before acting, commit with one topic's files at a time, push, pr_create, issue_create, pull and continue for updates and conflicts, test for the affected tests." \
     "Tools act on the project folder unless you pass repository; pass it for other repositories and worktrees." \
     "$policy" \
     "When a result shows a [gitch] refusal or preflight answers STOP, report it to the user and do not work around it." \
@@ -21681,7 +21712,7 @@ completion_candidates() {   # _complete -- 이후: 실행 파일 이름을 뺀 �
         migrate) printf '%s\n' --force ;;
         ai) printf '%s\n' --print --skill --remove --mcp --no-mcp ;;
         pr|mr) printf '%s\n' --title --body --body-file --base --draft --web --browser --json; [ "${words[1]:-}" != list ] || printf '%s\n' --state --limit ;;
-        issue) printf '%s\n' --help --json --state --limit --label --assignee ;;
+        issue) printf '%s\n' --help --json --state --limit --label --assignee; [ "${words[1]:-}" != create ] || printf '%s\n' --title --body --body-file --web ;;
         workspace|ws) printf '%s\n' --help --json --dry-run ;;
         work|w) printf '%s\n' --help --json --dry-run --work --workspace --repo --branch --base --delete-branch --yes -m -F -a --title --body --body-file --draft --web ;;
         wt|worktree) printf '%s\n' --help --json --force ;;
@@ -21748,7 +21779,7 @@ completion_candidates() {   # _complete -- 이후: 실행 파일 이름을 뺀 �
           elif [ "$n" -eq 3 ]; then
             case "${words[1]:-}" in info|status|set|end) work_names ;; esac
           fi ;;
-        issue) [ "$n" -ne 2 ] || printf '%s\n' list show ;;
+        issue) [ "$n" -ne 2 ] || printf '%s\n' list show create ;;
         git) [ "$n" -ne 2 ] || printf '%s\n' status log diff show ls-files rev-parse branch tag remote ;;
         pr|mr) printf '%s\n' create list status ;;
         sign) printf '%s\n' on off ;;
@@ -22489,10 +22520,12 @@ hosting_read_help() {
 Usage:
   gitch issue list [--state open|closed|all] [--limit 1..100] [--label NAME] [--assignee LOGIN] [--json]
   gitch issue show NUMBER [--json]
+  gitch issue create --title TITLE [--body TEXT | --body-file FILE] [--label NAME]... [--assignee LOGIN]... [--web] [--json]
   gitch pr list [--state open|closed|merged|all] [--limit 1..100] [--json]
 
 Uses the repository's existing account. GitHub needs gh; GitLab needs glab
 authenticated as that account. No authentication settings are changed.
+create opens an issue on the server; --web opens the new-issue page instead.
 EOF
 }
 
@@ -22580,13 +22613,99 @@ hosting_read_cmd() {
     "$(json_str "gitch $kind $action")" "$(json_str "$([ "$R_HOST" = github.com ] && printf github || printf gitlab)")" "$(json_str "$R_PATH")" "$out"
 }
 
+# gitch issue create: one issue on the repository's server, as the repository's account. Like the reads above it never
+# changes a CLI login: GitHub gets the account's own token, and GitLab's glab must already be signed in as that account.
+hosting_issue_create() {
+  local title='' body='' bodyfile='' json='' web='' out='' tok='' user='' url='' number='' new='' id='' ids='' label assignee
+  local labels=() assignees=() args=() fields=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --help|-h) hosting_read_help; return 0 ;;
+      --json) json=1 ;;
+      -w|--web) web=1 ;;
+      -t|--title|-b|--body|-F|--body-file|-l|--label|-a|--assignee)
+        [ $# -ge 2 ] || { hosting_read_error INVALID_ARGUMENT "Missing value for $1."; return 1; }
+        case "$1" in
+          -t|--title) title=$2 ;; -b|--body) body=$2 ;; -F|--body-file) bodyfile=$2 ;;
+          -l|--label) [ -n "$2" ] && labels+=("$2") ;; -a|--assignee) [ -n "$2" ] && assignees+=("$2") ;;
+        esac
+        shift ;;
+      --title=*) title=${1#--title=} ;; --body=*) body=${1#--body=} ;; --body-file=*) bodyfile=${1#--body-file=} ;;
+      --label=*) [ -z "${1#--label=}" ] || labels+=("${1#--label=}") ;; --assignee=*) [ -z "${1#--assignee=}" ] || assignees+=("${1#--assignee=}") ;;
+      *) hosting_read_error INVALID_ARGUMENT "Unknown option: $1"; return 1 ;;
+    esac
+    shift
+  done
+  if [ -n "$bodyfile" ]; then
+    [ -z "$body" ] || { hosting_read_error INVALID_ARGUMENT 'Use --body or --body-file, not both.'; return 1; }
+    [ -f "$bodyfile" ] || { hosting_read_error INVALID_ARGUMENT "No such file: $bodyfile"; return 1; }
+    body=$(cat "$bodyfile")
+  fi
+  title=$(oneline "$title")
+  [ -n "$title" ] || { hosting_read_error INVALID_ARGUMENT 'An issue needs a title: --title TITLE.'; return 1; }
+  for label in "${labels[@]}"; do case "$label" in *,*) hosting_read_error INVALID_ARGUMENT "A label cannot contain a comma: $label"; return 1 ;; esac; done
+  for assignee in "${assignees[@]}"; do case "$assignee" in -*|*[[:space:]]*) hosting_read_error INVALID_ARGUMENT "Not a login: $assignee"; return 1 ;; esac; done
+  require_repo
+  need_config
+  resolve_repo .
+  [ -n "$R_HOST" ] && [ -n "$R_PATH" ] || { hosting_read_error HOSTING_REMOTE_MISSING 'Cannot determine the hosting repository from origin.'; return 1; }
+  [ -n "$R_ACC" ] && [ -n "$R_LOGIN" ] || { hosting_read_error HOSTING_ACCOUNT_MISSING 'Choose the repository account with gitch use before creating an issue.'; return 1; }
+  if [ "$R_HOST" = github.com ]; then
+    new="https://github.com/$R_PATH/issues/new?title=$(urlenc "$title")"
+    [ -z "$body" ] || new="$new&body=$(urlenc "$body")"
+  else
+    new="https://$R_HOST/$R_PATH/-/issues/new?issue%5Btitle%5D=$(urlenc "$title")"
+    [ -z "$body" ] || new="$new&issue%5Bdescription%5D=$(urlenc "$body")"
+  fi
+  if [ -n "$web" ]; then say "$new"; open_url "$new"; return 0; fi
+  if [ "$R_HOST" = github.com ]; then
+    tok=$(gh_token "$R_LOGIN") || tok=''
+    [ -n "$tok" ] || { hosting_read_error HOSTING_AUTH_REQUIRED "GitHub CLI must already be authenticated as $R_LOGIN. Run gitch doctor to inspect the account. Or open: $new"; return 1; }
+    args=(issue create -R "$R_PATH" --title "$title" --body "$body")
+    for label in "${labels[@]}"; do args+=(--label "$label"); done
+    for assignee in "${assignees[@]}"; do args+=(--assignee "$assignee"); done
+    out=$(GH_TOKEN="$tok" GH_HOST=github.com GH_PROMPT_DISABLED=1 gh "${args[@]}" 2>&1) || {
+      [ -n "$json" ] || printf '%s\n' "$out" | sed 's/^/  /' >&2
+      hosting_read_error HOSTING_REQUEST_FAILED "Unable to create the issue on $R_PATH. Check access and the labels and assignees, or open: $new"; return 1; }
+    url=$(printf '%s\n' "$out" | grep -oE 'https://github\.com/[^ ]+/issues/[0-9]+' | tail -1)
+  else
+    command -v glab >/dev/null 2>&1 || { hosting_read_error HOSTING_CLI_MISSING "Creating a GitLab issue needs an existing glab login for $R_HOST as $R_LOGIN. Or open: $new"; return 1; }
+    user=$(GLAB_PROMPT_DISABLED=1 glab api --hostname "$R_HOST" --method GET user --jq .username 2>/dev/null) || { hosting_read_error HOSTING_AUTH_REQUIRED "Cannot verify the existing GitLab CLI login for $R_HOST. Or open: $new"; return 1; }
+    [ "$user" = "$R_LOGIN" ] || { hosting_read_error HOSTING_ACCOUNT_MISMATCH "GitLab CLI is not authenticated as the repository account $R_LOGIN on $R_HOST. No account was changed. Or open: $new"; return 1; }
+    fields=(-f "title=$title" -f "description=$body")
+    if [ ${#labels[@]} -gt 0 ]; then
+      local joined; joined=$(IFS=,; printf '%s' "${labels[*]}")
+      fields+=(-f "labels=$joined")
+    fi
+    for assignee in "${assignees[@]}"; do
+      id=$(GLAB_PROMPT_DISABLED=1 glab api --hostname "$R_HOST" --method GET "users?username=$(hosting_gitlab_path "$assignee")" --jq '.[0].id // empty' 2>/dev/null) || id=''
+      case "$id" in ''|*[!0-9]*) hosting_read_error INVALID_ARGUMENT "No GitLab user named $assignee on $R_HOST."; return 1 ;; esac
+      ids="${ids:+$ids,}$id"
+    done
+    # glab refuses a field named assignee_ids[] in a request body; a typed field carries the whole array
+    [ -z "$ids" ] || fields+=(-F "assignee_ids=[$ids]")
+    url=$(GLAB_PROMPT_DISABLED=1 glab api --hostname "$R_HOST" --method POST "projects/$(hosting_gitlab_path "$R_PATH")/issues" "${fields[@]}" --jq '.web_url' 2>/dev/null) || {
+      hosting_read_error HOSTING_REQUEST_FAILED "Unable to create the issue on $R_PATH. Check access and the labels and assignees, or open: $new"; return 1; }
+  fi
+  [ -n "$url" ] || { hosting_read_error HOSTING_RESPONSE_INVALID "The hosting CLI did not return the new issue's address. Check $R_PATH's issues."; return 1; }
+  number=${url##*/}
+  log_action issue "url=$url" "account=$R_ACC"
+  if [ -n "$json" ]; then
+    printf '{"schemaVersion":1,"tool":"gitch issue create","provider":%s,"repository":%s,"number":%s,"url":%s}\n' \
+      "$(json_str "$([ "$R_HOST" = github.com ] && printf github || printf gitlab)")" "$(json_str "$R_PATH")" "$number" "$(json_str "$url")"
+  else
+    ok "Created issue #$number: $url"
+  fi
+}
+
 issue_cmd() {
   [ $# -gt 0 ] || { hosting_read_cmd issue list; return $?; }
   case "${1:-list}" in
     --help|-h|help) hosting_read_help ;;
     list|show) local action=$1; shift; hosting_read_cmd issue "$action" "$@" ;;
+    create|new) shift; hosting_issue_create "$@" ;;
     '') hosting_read_cmd issue list ;;
-    *) hosting_read_error INVALID_ARGUMENT 'Usage: gitch issue list [options] or gitch issue show NUMBER [--json].' ;;
+    *) hosting_read_error INVALID_ARGUMENT 'Usage: gitch issue list [options], gitch issue show NUMBER [--json] or gitch issue create --title TITLE.' ;;
   esac
 }
 
@@ -22851,13 +22970,16 @@ gitch workspace status product --json' ;;
       H_EX='gitch work start login-fix --workspace product
 gitch work commit -m "Fix login"' ;;
     issue) H_GROUP='multi'; H_TIER='main'; H_LANG='en'
-      H_USAGE='gitch issue list|show [NUMBER] [--json]'
-      H_DESC='Read issues with the account this repository already uses.'
-      H_SUM='Read issues with the existing account'
+      H_USAGE='gitch issue list|show [NUMBER] [--json]
+gitch issue create --title TITLE [--body TEXT] [--label NAME] [--assignee LOGIN] [--json]'
+      H_SHORT='gitch issue list|show|create ...'
+      H_DESC='Read and open issues with the account this repository already uses.'
+      H_SUM='Read and open issues with the existing account'
       H_OWN='hosting_read_help'
-      H_WRITES='nothing (read-only)'; H_NET='reads from GitHub (gh) or GitLab (glab)'
+      H_WRITES='create opens an issue on the server; list and show change nothing'; H_NET='GitHub (gh) or GitLab (glab)'
       H_EX='gitch issue list --state open --limit 10
-gitch issue show 42 --json' ;;
+gitch issue show 42 --json
+gitch issue create --title "Fix login" --body "Steps to reproduce" --label bug' ;;
     git) H_GROUP='multi'; H_TIER='main'; H_LANG='en'
       H_USAGE='gitch git COMMAND [ARGS]'
       H_DESC='Read-only access to the system git.'

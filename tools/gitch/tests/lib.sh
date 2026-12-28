@@ -74,6 +74,7 @@ case "$1 $2" in
     if [ -f "$FAKE_GH/tokens/$u" ]; then cat "$FAKE_GH/tokens/$u"; exit 0; fi
     echo "no oauth token found for github.com account $u" >&2; exit 1 ;;
   "pr create") r=""; while [ $# -gt 0 ]; do case "$1" in -R) r="$2"; shift ;; esac; shift; done; echo "https://github.com/$r/pull/7"; exit 0 ;;
+  "issue create") r=""; while [ $# -gt 0 ]; do case "$1" in -R) r="$2"; shift ;; esac; shift; done; echo "https://github.com/$r/issues/9"; exit 0 ;;
   "pr view") if [ -f "$FAKE_GH/pr_view.json" ]; then cat "$FAKE_GH/pr_view.json"; exit 0; fi; echo "no pull requests found" >&2; exit 1 ;;
   "pr checks") printf 'build\tpass\t1m\thttps://example/1\n'; exit 0 ;;
   "run list") printf 'completed\tsuccess\tci\tmain\n'; exit 0 ;;

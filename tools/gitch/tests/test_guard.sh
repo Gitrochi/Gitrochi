@@ -215,6 +215,8 @@ test_guard_branch_push_policy() {
   expect ask 'gitch p --force' "$r"
   expect ask 'gitch pr --title t' "$r"
   expect none 'gitch pr status' "$r"
+  expect ask 'gitch issue create --title t' "$r"
+  expect none 'gitch issue list --json' "$r"
   # 보호 브랜치, 기본 브랜치가 develop 인 저장소
   git -C "$r" config --add gitch.protect release
   expect ask 'git push origin release' "$r"
@@ -227,6 +229,7 @@ test_guard_branch_push_policy() {
   # allow: PR 도 자동, 강제 push 는 여전히 거부
   git config -f "$HOME/.config/gitch/config" gitch.aiPush allow
   expect none 'gitch pr --title t' "$r"
+  expect none 'gitch issue create --title t' "$r"
   expect deny 'git push --force' "$r"
 }
 

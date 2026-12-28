@@ -10,6 +10,12 @@ hosting_cli_repo() {
   cat > "$T/fakebin/gh" <<'EOF'
 #!/bin/bash
 case "$1 $2" in
+  'issue create')
+    printf '%s\n' "$GH_TOKEN" > "$FAKE_GH/request-account"
+    printf '%s\n' "$@" > "$FAKE_GH/create-args"
+    [ ! -f "$FAKE_GH/fail-read" ] || { printf 'label not found' >&2; exit 1; }
+    printf 'https://github.com/alice/discovery/issues/43\n'
+    ;;
   'issue list'|'issue view'|'pr list')
     printf '%s\n' "$GH_TOKEN" > "$FAKE_GH/request-account"
     printf '%s\n' "$@" > "$FAKE_GH/request-args"
@@ -32,8 +38,14 @@ hosting_cli_gitlab() {
   cat > "$T/fakebin/glab" <<'EOF'
 #!/bin/bash
 printf '%s\n' "$@" >> "$FAKE_GH/glab-args"
+# like glab: a bracketed field name in a request body is an error
+case "$*" in *' POST '*'[]='*) echo 'field name contains a bracket' >&2; exit 1 ;; esac
 case "$*" in
   *' GET user '*) cat "$FAKE_GH/glab-user" ;;
+  *'users?username=dave'*) printf '15\n' ;;
+  *'users?username=erin'*) printf '16\n' ;;
+  *'users?username='*) ;;
+  *' POST '*'/issues '*) printf 'https://gitlab-carol.example/team/discovery/-/issues/8\n' ;;
   *'projects/'*'/issues/7') printf '{"iid":7,"title":"GitLab fixture","state":"opened","description":"Fixture details"}\n' ;;
   *'projects/'*) printf '[{"iid":7,"title":"GitLab fixture","state":"opened"}]\n' ;;
   *) exit 1 ;;
@@ -141,4 +153,56 @@ test_git_read_only_access_preserves_arguments_and_exit_codes() {
   assert_ok; assert_eq "$OUT" 'file with spaces.txt'
   run gitch git rev-parse --verify does-not-exist
   assert_fail
+}
+
+test_hosting_issue_create_uses_repository_account() {
+  hosting_cli_repo
+  run gitch issue create --title 'Fix
+login' --body 'Steps to reproduce' --label bug --label 'needs review' --assignee alice --json
+  assert_ok; assert_json "$OUT"
+  assert_eq "$(printf '%s' "$OUT" | jq -r '.tool, .provider, .repository, .number, .url' | tr '\n' '|')" \
+    'gitch issue create|github|alice/discovery|43|https://github.com/alice/discovery/issues/43|'
+  assert_eq "$(cat "$FAKE_GH/request-account")" fixture-token 'the issue is opened as the repository account'
+  assert_eq "$(tr '\n' '|' < "$FAKE_GH/create-args")" 'issue|create|-R|alice/discovery|--title|Fix login|--body|Steps to reproduce|--label|bug|--label|needs review|--assignee|alice|'
+  run gitch issue create --title 'Plain'
+  assert_ok; assert_out 'Created issue #43'
+}
+
+test_hosting_issue_create_validates_before_asking_the_server() {
+  hosting_cli_repo
+  run gitch issue create --json
+  assert_fail; assert_eq "$(printf '%s' "$OUT" | jq -r '.error.code')" INVALID_ARGUMENT
+  run gitch issue create --title t --label 'a,b'
+  assert_fail; assert_out 'cannot contain a comma'
+  run gitch issue create --title t --assignee '--web'
+  assert_fail; assert_out 'Not a login'
+  printf 'from file' > "$T/body.md"
+  run gitch issue create --title t --body x --body-file "$T/body.md"
+  assert_fail; assert_out 'not both'
+  [ ! -f "$FAKE_GH/create-args" ] || fail 'nothing should reach gh before the arguments check out'
+  run gitch issue create --title 'Fix login' --body 'a&b' --web
+  assert_ok; assert_out 'https://github.com/alice/discovery/issues/new?title=Fix%20login&body=a%26b'
+  run gitch issue create --title 'Fix login' --body $'Steps\n1. Open' --web
+  assert_ok; assert_out 'body=Steps%0A1.%20Open'
+  [ ! -f "$FAKE_GH/create-args" ] || fail '--web opens the page without creating the issue'
+  touch "$FAKE_GH/fail-read"
+  run gitch issue create --title t --json
+  assert_fail; assert_eq "$(printf '%s' "$OUT" | jq -r '.error.code')" HOSTING_REQUEST_FAILED
+}
+
+test_hosting_gitlab_issue_create_checks_identity_and_resolves_assignees() {
+  hosting_cli_gitlab
+  run gitch issue create --title 'GitLab issue' --body 'Details' --label bug --label ui --assignee dave --assignee erin --json
+  assert_ok; assert_json "$OUT"
+  assert_eq "$(printf '%s' "$OUT" | jq -r '.provider, .number' | tr '\n' '|')" 'gitlab|8|'
+  grep -qx 'title=GitLab issue' "$FAKE_GH/glab-args" || fail 'title missing'
+  grep -qx 'labels=bug,ui' "$FAKE_GH/glab-args" || fail 'labels are sent as one comma list'
+  grep -qx 'assignee_ids=\[15,16\]' "$FAKE_GH/glab-args" || fail 'the assignees are sent by id, as one array'
+  run gitch issue create --title t --assignee nobody
+  assert_fail; assert_out 'No GitLab user named nobody'
+  : > "$FAKE_GH/glab-args"
+  printf 'someone-else\n' > "$FAKE_GH/glab-user"
+  run gitch issue create --title t --json
+  assert_fail; assert_eq "$(printf '%s' "$OUT" | jq -r '.error.code')" HOSTING_ACCOUNT_MISMATCH
+  ! grep -q POST "$FAKE_GH/glab-args" || fail 'no issue is created under another login'
 }

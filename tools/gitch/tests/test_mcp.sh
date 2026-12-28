@@ -35,7 +35,7 @@ test_mcp_initialize_and_tool_list() {
   assert_eq "$(mcpt_response 0 | jq -r '.result.serverInfo.name')" gitch
   assert_eq "$(mcpt_response 0 | jq -r '.result.capabilities.tools.listChanged')" false
   case "$(mcpt_response 0 | jq -r '.result.instructions')" in *'[gitch] refusal'*) ;; *) fail 'instructions do not explain refusals' ;; esac
-  assert_eq "$(mcpt_response 1 | jq -r '[.result.tools[].name] | sort | join(" ")')" 'branch ci commit continue pr_create pr_status preflight pull push rescue_list status test'
+  assert_eq "$(mcpt_response 1 | jq -r '[.result.tools[].name] | sort | join(" ")')" 'branch ci commit continue issue_create pr_create pr_status preflight pull push rescue_list status test'
   # Every tool declares an object schema with the repository argument, a description and its hints.
   assert_eq "$(mcpt_response 1 | jq '[.result.tools[] | select(.inputSchema.type != "object" or .inputSchema.properties.repository.type != "string" or (.description | length) < 20 or .annotations.readOnlyHint == null)] | length')" 0
   assert_eq "$(mcpt_response 2 | jq -c '.result')" '{}'
@@ -157,6 +157,21 @@ test_mcp_branch_push_pull_and_pull_request() {
   for i in 6 7 8; do assert_eq "$(mcpt_error_flag $i)" true "call $i should fail"; done
 }
 
+test_mcp_issue_create_opens_an_issue_as_the_repository_account() {
+  mcpt_alice_repo
+  echo tok-alice > "$FAKE_GH/tokens/alice"
+  mcpt_session "$MCPT_INIT" \
+    "$(mcpt_call 1 issue_create '{"title":"Login fails","body":"Steps","labels":["bug","needs review"],"assignees":["alice"]}')" \
+    "$(mcpt_call 2 issue_create '{"body":"no title"}')" \
+    "$(mcpt_call 3 issue_create '{"title":"t","labels":"bug"}')" \
+    "$(mcpt_call 4 issue_create '{"title":"t","assignees":["--web"]}')"
+  assert_ok
+  assert_eq "$(mcpt_error_flag 1)" false "$(mcpt_text 1)"
+  assert_eq "$(mcpt_response 1 | jq -r '.result.structuredContent.url')" 'https://github.com/alice/app/issues/9'
+  grep -q -- 'GH_TOKEN=tok-alice issue create -R alice/app --title Login fails --body Steps --label bug --label needs review --assignee alice' "$FAKE_GH/log" || fail "gh call:\n$(cat "$FAKE_GH/log")"
+  for i in 2 3 4; do assert_eq "$(mcpt_error_flag $i)" true "call $i should fail"; done
+}
+
 test_mcp_test_tool_is_not_a_pass_without_tests() {
   mcpt_alice_repo
   mcpt_session "$MCPT_INIT" "$(mcpt_call 1 test)" "$(mcpt_call 2 test '{"suite":"--yes"}')"
@@ -186,6 +201,7 @@ test_mcp_guard_asks_like_the_matching_gitch_commands() {
   mcpt_expect_guard ask mcp__gitch__push '{}'
   mcpt_expect_guard ask mcp__gitch__push '{"dry_run":true}'
   mcpt_expect_guard ask mcp__gitch__pr_create '{"title":"t"}'
+  mcpt_expect_guard ask mcp__gitch__issue_create '{"title":"t"}'
   for t in status preflight commit pull branch continue test pr_status ci rescue_list; do mcpt_expect_guard none "mcp__gitch__$t" '{}'; done
   case "$(jq -cn '{tool_name: "mcp__gitch__push", tool_input: {}, cwd: "."}' | gitch guard --claude)" in
     *'[gitch] gitch p'*) ;; *) fail 'the reason does not name the gitch command' ;; esac
@@ -211,6 +227,7 @@ test_mcp_guard_asks_like_the_matching_gitch_commands() {
   git config -f "$cfg" gitch.aiPush allow
   mcpt_expect_guard none mcp__gitch__push '{}' "$app"
   mcpt_expect_guard none mcp__gitch__pr_create '{"title":"t"}' "$app"
+  mcpt_expect_guard none mcp__gitch__issue_create '{"title":"t"}' "$app"
 }
 
 test_mcp_instructions_describe_the_project_folder() {
@@ -271,7 +288,7 @@ test_mcp_ai_registration_is_opt_in_and_reversible() {
   assert_eq "$(git config -f "$cfg" --get gitch.aimcp)" true
   assert_eq "$(jq '[.hooks.PreToolUse[] | select(.matcher == "mcp__gitch__.*" and (.hooks[0].command | test("guard --claude$")))] | length' "$s")" 1
   assert_eq "$(jq '[.hooks.PreToolUse[] | select(.hooks[0].command | test("guard --claude"))] | length' "$s")" 3
-  assert_eq "$(jq '[.permissions.allow[] | select(startswith("mcp__gitch__"))] | length' "$s")" 12
+  assert_eq "$(jq '[.permissions.allow[] | select(startswith("mcp__gitch__"))] | length' "$s")" 13
   assert_eq "$(jq '.permissions.allow | length' "$s")" "$(jq '.permissions.allow | unique | length' "$s")" 'duplicate permissions'
   assert_eq "$(jq -r .model "$s")" x
   assert_eq "$(grep -c '^mcp remove --scope user gitch$' "$T/claude.log")" 2
@@ -282,7 +299,7 @@ test_mcp_ai_registration_is_opt_in_and_reversible() {
   fi
   # A later plain gitch ai (or a settings change) keeps the MCP setup while it is on.
   run gitch ai; assert_ok
-  assert_eq "$(jq '[.permissions.allow[] | select(startswith("mcp__gitch__"))] | length' "$s")" 12
+  assert_eq "$(jq '[.permissions.allow[] | select(startswith("mcp__gitch__"))] | length' "$s")" 13
   # --no-mcp puts settings.json back byte for byte and unregisters the server.
   : > "$T/claude.log"
   run gitch ai --no-mcp; assert_ok
@@ -308,5 +325,5 @@ test_mcp_ai_without_claude_explains_the_command() {
   mk_config
   GITCH_CLAUDE="$T/no-claude" run gitch ai --mcp; assert_ok
   assert_out 'claude mcp add-json --scope user gitch'
-  assert_eq "$(jq '[.permissions.allow[] | select(startswith("mcp__gitch__"))] | length' "$HOME/.claude/settings.json")" 12
+  assert_eq "$(jq '[.permissions.allow[] | select(startswith("mcp__gitch__"))] | length' "$HOME/.claude/settings.json")" 13
 }
