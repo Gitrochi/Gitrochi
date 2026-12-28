@@ -8,6 +8,7 @@
 # ==========================================================
 
 # shellcheck disable=SC2088,SC2016  # 화면 표시용 ~ 와 $HOME 문자열은 일부러 펼치지 않음
+# shellcheck disable=SC2337  # pipefail is on only inside two subshell functions, and neither pipes into grep -q
 GITCH_VERSION="0.4.3"
 GITCH_VERSION_SCHEME="gitrochi"
 # shellcheck disable=SC2034  # 앱이 이 선언을 실행하지 않고 파일 머리에서 읽는다.
@@ -6562,15 +6563,15 @@ mcp_tool_pr_create() {
   mcp_finish
 }
 mcp_tool_issue_create() {
-  local args="$1" title body v
-  title=$(mcp_arg "$args" title); body=$(mcp_arg "$args" body)
+  local request="$1" title body v
+  title=$(mcp_arg "$request" title); body=$(mcp_arg "$request" body)
   [ -n "$title" ] || { mcp_result true "title is required"; return; }
-  printf '%s' "$args" | jq -e '[(.labels // []), (.assignees // [])] | all(type == "array" and all(.[]; type == "string" and length > 0))' >/dev/null \
+  printf '%s' "$request" | jq -e '[(.labels // []), (.assignees // [])] | all(type == "array" and all(.[]; type == "string" and length > 0))' >/dev/null \
     || { mcp_result true "labels and assignees must be lists of names"; return; }
   set -- issue create --title "$title" --json
   [ -n "$body" ] && set -- "$@" --body "$body"
-  while IFS= read -r -d '' v; do set -- "$@" --label "$v"; done < <(printf '%s' "$args" | jq -j '(.labels // [])[] | ., "\u0000"')
-  while IFS= read -r -d '' v; do mcp_word "$v" assignee || return; set -- "$@" --assignee "$v"; done < <(printf '%s' "$args" | jq -j '(.assignees // [])[] | ., "\u0000"')
+  while IFS= read -r -d '' v; do set -- "$@" --label "$v"; done < <(printf '%s' "$request" | jq -j '(.labels // [])[] | ., "\u0000"')
+  while IFS= read -r -d '' v; do mcp_word "$v" assignee || return; set -- "$@" --assignee "$v"; done < <(printf '%s' "$request" | jq -j '(.assignees // [])[] | ., "\u0000"')
   mcp_run "$MCP_DIR" "$@"
   mcp_finish
 }
