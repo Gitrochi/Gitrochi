@@ -38,18 +38,18 @@ The page reads left to right: the flows, the selected flow, the selected step.
 
 ### Visual workspace and scripts
 
-The screenshots below show the editor, imports and CI history; the ones of the dependency graph, the run history and a completed run were taken before the page was laid out as described above. The macOS screenshots come from the actual built app, using an isolated demo repository and real flow runs. Both appearances were checked with four completed steps and two JUnit tests. YAML import preserved the original bytes in a new flow file and invalidated trust; adding a CI module exposed its connection, job and dependency controls without running it. The connected CI browser uses an isolated local Jenkins fixture with synthetic builds and logs.
+The screenshots below show Gitrochi 0.4.3. The macOS ones are the app's own views, drawn off screen with example data: the flow engine reads the flow file, the run results are made up, and the Jenkins builds come from a small local server that stands in for Jenkins. No flow was run or trusted for them. Their buttons look as they do in an inactive window, and the purple is that Mac's accent color. What was checked with real runs is in the [verification report](../flow-validation.md).
 
 | Screen | Light | Dark |
 | --- | --- | --- |
-| Dependency graph | [Open](../screenshots/flow-authoring/macos-flow-light.png) | [Open](../screenshots/flow-authoring/macos-flow-dark.png) |
+| Flows page with a failed run | [Open](../screenshots/flow-authoring/macos-flow-light.png) | [Open](../screenshots/flow-authoring/macos-flow-dark.png) |
 | Visual script settings | [Open](../screenshots/flow-authoring/macos-designer-light.png) | [Open](../screenshots/flow-authoring/macos-designer-dark.png) |
 | Run history | [Open](../screenshots/flow-authoring/macos-history-light.png) | [Open](../screenshots/flow-authoring/macos-history-dark.png) |
-| Completed run and test output | [Open](../screenshots/flow-authoring/macos-run-light.png) | [Open](../screenshots/flow-authoring/macos-run-dark.png) |
+| Run details and failed test | [Open](../screenshots/flow-authoring/macos-run-light.png) | [Open](../screenshots/flow-authoring/macos-run-dark.png) |
 | Interpreted CI import | [Open](../screenshots/flow-authoring/macos-import-light.png) | [Open](../screenshots/flow-authoring/macos-import-dark.png) |
 | Jenkins build history | [Open](../screenshots/flow-authoring/macos-ci-history-light.png) | [Open](../screenshots/flow-authoring/macos-ci-history-dark.png) |
 
-Windows production components were also inspected at 1280 × 720 with the real design CLI and synthetic repository/service data: visual editor [light](../screenshots/flow-authoring/windows-designer-light.jpg) / [dark](../screenshots/flow-authoring/windows-designer-dark.jpg), interpreted import [light](../screenshots/flow-authoring/windows-import-light.jpg) / [dark](../screenshots/flow-authoring/windows-import-dark.jpg), and [connection settings](../screenshots/flow-authoring/windows-connections-dark.jpg). These are component verification captures, not a running Windows desktop session.
+The Windows screenshots show the app's interface rendered in a browser at 1440 × 900, with the same flow engine and example data: visual editor [light](../screenshots/flow-authoring/windows-designer-light.jpg) / [dark](../screenshots/flow-authoring/windows-designer-dark.jpg), interpreted import [light](../screenshots/flow-authoring/windows-import-light.jpg) / [dark](../screenshots/flow-authoring/windows-import-dark.jpg), and [connection settings with Jenkins builds](../screenshots/flow-authoring/windows-connections-dark.jpg). They are not captures of a running Windows desktop session.
 
 Select a flow to see its dependency diagram. Each card is a step; connections follow `needs`, so independent steps can run in parallel and a joining step waits for all its dependencies. Select a card to see its result, command, undo command, what it needs, where it runs and its source. The diagram is also available when inspecting a live or saved run, with the engine's actual step states and durations.
 
