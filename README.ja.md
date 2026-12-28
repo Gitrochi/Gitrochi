@@ -53,7 +53,7 @@ Gitrochi は macOS と Windows 向けの Git クライアントです。コミ�
 
 ## はじめる
 
-1. **ローカルの Git を用意する。** macOS は Xcode Command Line Tools、Windows は Git for Windows を導入します。Settings › Tools で実行ファイルを確認できます。Git の作者や複数アカウントの設定は、同梱 gitch の案内から進められます。ローカルの履歴確認やコミットにホスティング接続は不要です。
+1. **ローカルの Git を用意する。** macOS は Xcode Command Line Tools、Windows は Git for Windows を導入します。設定 › Tool locations で実行ファイルを確認できます。Git の作者や複数アカウントの設定は、同梱 gitch の案内から進められます。ローカルの履歴確認やコミットにホスティング接続は不要です。
 2. **必要ならホスティングアカウントを接続する。** 右上のアカウントメニューから GitHub またはセルフホスト GitLab を接続します。PR・Issue などのサーバー機能で使う接続です。
 3. **リポジトリを開く。** Home の **Open repository…** からローカルフォルダを選ぶか、接続先を検索してクローンします。
 4. **変更を確認してコミットする。** グラフで履歴を選び、差分を読んで必要な部分をステージします。push 前にはアカウント・送信先・変更内容を確認します。
