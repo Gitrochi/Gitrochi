@@ -160,8 +160,9 @@ test_hosting_issue_create_uses_repository_account() {
   run gitch issue create --title 'Fix
 login' --body 'Steps to reproduce' --label bug --label 'needs review' --assignee alice --json
   assert_ok; assert_json "$OUT"
-  assert_eq "$(printf '%s' "$OUT" | jq -r '.tool, .provider, .repository, .number, .url' | tr '\n' '|')" \
-    'gitch issue create|github|alice/discovery|43|https://github.com/alice/discovery/issues/43|'
+  # joined inside jq: on Windows jq ends every line with CRLF
+  assert_eq "$(printf '%s' "$OUT" | jq -r '[.tool, .provider, .repository, .number, .url] | map(tostring) | join("|")')" \
+    'gitch issue create|github|alice/discovery|43|https://github.com/alice/discovery/issues/43'
   assert_eq "$(cat "$FAKE_GH/request-account")" fixture-token 'the issue is opened as the repository account'
   assert_eq "$(tr '\n' '|' < "$FAKE_GH/create-args")" 'issue|create|-R|alice/discovery|--title|Fix login|--body|Steps to reproduce|--label|bug|--label|needs review|--assignee|alice|'
   run gitch issue create --title 'Plain'
@@ -194,7 +195,7 @@ test_hosting_gitlab_issue_create_checks_identity_and_resolves_assignees() {
   hosting_cli_gitlab
   run gitch issue create --title 'GitLab issue' --body 'Details' --label bug --label ui --assignee dave --assignee erin --json
   assert_ok; assert_json "$OUT"
-  assert_eq "$(printf '%s' "$OUT" | jq -r '.provider, .number' | tr '\n' '|')" 'gitlab|8|'
+  assert_eq "$(printf '%s' "$OUT" | jq -r '"\(.provider)|\(.number)"')" 'gitlab|8'
   grep -qx 'title=GitLab issue' "$FAKE_GH/glab-args" || fail 'title missing'
   grep -qx 'labels=bug,ui' "$FAKE_GH/glab-args" || fail 'labels are sent as one comma list'
   grep -qx 'assignee_ids=\[15,16\]' "$FAKE_GH/glab-args" || fail 'the assignees are sent by id, as one array'
