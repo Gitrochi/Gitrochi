@@ -99,7 +99,7 @@ test_help_flow_topics_show_the_engine_help() {
 }
 
 test_help_overview_is_grouped_and_points_to_topics() {
-  local name lines overview
+  local name line_count overview
   mk_config
   run gitch help; assert_ok; overview=$OUT
   assert_out '매일 쓰는 것'; assert_out 'PR / MR'; assert_out '계정/설정'
@@ -108,8 +108,8 @@ test_help_overview_is_grouped_and_points_to_topics() {
   assert_out '명령 하나 자세히: gitch help <명령>'
   assert_out '모든 명령 한 번에: gitch help --all'
   assert_out '종료코드: 0 정상'
-  lines=$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')
-  [ "$lines" -le 75 ] || fail "the overview grew to $lines lines"
+  line_count=$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')
+  [ "$line_count" -le 75 ] || fail "the overview grew to $line_count lines"
   # Every command is in the overview, with its usage or at least by name; setup is no longer listed twice.
   for name in $(help_table_names); do
     case "$name" in guard|mcp) continue ;; esac   # the internal commands tools call
@@ -306,7 +306,7 @@ test_help_flag_for_flow_commands_never_reaches_a_run() {
 # ----- unknown commands -----
 
 test_help_unknown_command_suggests_close_names() {
-  local out err lines
+  local out err line_count
   mk_config
   gitch pusj > "$T/stdout" 2> "$T/stderr"; RC=$?
   out=$(cat "$T/stdout"); err=$(cat "$T/stderr")
@@ -323,8 +323,8 @@ test_help_unknown_command_suggests_close_names() {
   run gitch work-space; assert_rc 1; assert_out '비슷한 명령: workspace'
   # Nothing close: no guess, only the pointer. Never the whole help.
   run gitch zzzzzz; assert_rc 1; assert_out '알 수 없는 명령: zzzzzz'; assert_no_out '비슷한 명령'; assert_out '명령 목록: gitch help'
-  lines=$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')
-  assert_eq "$lines" 2 'an unknown command prints the error and one pointer'
+  line_count=$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')
+  assert_eq "$line_count" 2 'an unknown command prints the error and one pointer'
   run gitch x; assert_rc 1; assert_no_out '비슷한 명령'                  # one letter is too little to guess from
   run gitch gard; assert_rc 1; assert_no_out 'guard'                    # internal commands are not suggested
 }

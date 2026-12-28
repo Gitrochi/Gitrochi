@@ -68,11 +68,14 @@ Run these commands inside the repository whose hosting data you want to inspect:
 gitch issue list --json
 gitch issue list --state open --label bug --limit 20 --json
 gitch issue show 123 --json
+gitch issue create --title "Fix login" --body-file issue.md --label bug --json
 gitch pr list --json
 gitch pr status --json
 ```
 
 Hosting commands use the repository's existing account and authentication: GitHub discovery needs an existing account login in `gh`, and GitLab discovery needs `glab` authenticated as that repository account. They do not sign you in or change an account. Provider-specific availability and missing authentication are reported by the command. Issue and PR list JSON wraps the provider's results in `items`, with the provider and repository identified alongside them.
+
+`issue create` opens the issue on the server right away and returns its number and address; add `--web` to open the filled-in new-issue page in the browser instead. When an AI agent runs it, the push policy (`gitch.aiPush`) decides whether you are asked first, as for a pull request.
 
 ## Inspect Git and worktrees
 
