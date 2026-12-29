@@ -22,6 +22,10 @@ enum SharedHeights {
         }
         return out.map { $0.rounded(.down) }
     }
+
+    /// A pane's height until the stack has shared its own out: a long list at its full height would make every one of
+    /// its rows at once, which keeps the app busy for minutes with ten thousand files.
+    static func unshared(_ natural: CGFloat) -> CGFloat { min(natural, 2000) }
 }
 
 private struct PaneNaturals: PreferenceKey {
@@ -68,7 +72,7 @@ struct SharedStack<Content: View>: View {
     private func recompute() {
         guard height > 0 else { return }
         let ids = naturals.keys.sorted()
-        let current = ids.reduce(CGFloat(0)) { $0 + (shares[$1] ?? naturals[$1] ?? 0) }
+        let current = ids.reduce(CGFloat(0)) { $0 + (shares[$1] ?? SharedHeights.unshared(naturals[$1] ?? 0)) }
         let fixed = contentHeight - current
         let next = SharedHeights.share(ids.map { naturals[$0] ?? 0 }, available: height - fixed, floor: floor)
         var result: [String: CGFloat] = [:]
@@ -92,7 +96,7 @@ struct SharedPane<Content: View>: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { natural = $0 }
         }
-        .frame(height: shares?[id] ?? natural)
+        .frame(height: shares.map { $0[id] ?? SharedHeights.unshared(natural) } ?? natural)
         .preference(key: PaneNaturals.self, value: [id: natural])
     }
 }
