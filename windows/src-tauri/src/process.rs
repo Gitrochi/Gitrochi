@@ -5,8 +5,9 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// 여러 탭의 새로 고침이 겹쳐도 OS 프로세스·파이프를 한꺼번에 수십 개씩 만들지 않는다.
@@ -20,6 +21,74 @@ async fn process_permit() -> Result<OwnedSemaphorePermit, String> {
         .map_err(|e| e.to_string())
 }
 use wait_timeout::ChildExt;
+
+/// Processes started for one purpose, such as one read of a repository, so that they can be stopped together.
+struct Group {
+    name: String,
+    stopped: Arc<AtomicBool>,
+}
+
+fn groups() -> MutexGuard<'static, HashMap<String, Arc<AtomicBool>>> {
+    static GROUPS: OnceLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = OnceLock::new();
+    GROUPS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+impl Group {
+    fn join(name: String) -> Self {
+        let stopped = groups().entry(name.clone()).or_default().clone();
+        Group { name, stopped }
+    }
+
+    fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        let mut groups = groups();
+        // the map and this member: nobody else is in it. A stopped one stays, see stop_group
+        if !self.stopped() && Arc::strong_count(&self.stopped) == 2 {
+            groups.remove(&self.name);
+        }
+    }
+}
+
+fn stop_group(name: String) {
+    let mut groups = groups();
+    // A process of a stopped group may still be on its way here, so the last ones are remembered for a while
+    if groups.len() > 64 {
+        groups.retain(|_, stopped| Arc::strong_count(stopped) > 1);
+    }
+    groups
+        .entry(name)
+        .or_default()
+        .store(true, Ordering::Relaxed);
+}
+
+/// Stops the processes started with this group, also those still waiting for their turn.
+#[tauri::command]
+pub async fn stop_processes(group: String) {
+    stop_group(group);
+}
+
+/// Ends a process with the ones it started: Git for Windows runs the real git as a child of git.exe.
+fn end(child: &mut std::process::Child) {
+    #[cfg(windows)]
+    {
+        let mut kill = Command::new("taskkill");
+        kill.args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        hide_window(&mut kill);
+        let _ = kill.status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
 
 #[derive(Serialize)]
 pub struct ProcOutput {
@@ -90,6 +159,9 @@ pub fn hide_window(cmd: &mut Command) {
     let _ = cmd;
 }
 
+const STOPPED: &str = "Stopped";
+
+#[allow(clippy::too_many_arguments)]
 fn run_blocking(
     program: String,
     args: Vec<String>,
@@ -98,7 +170,11 @@ fn run_blocking(
     stdin: Option<String>,
     timeout: Duration,
     binary: bool,
+    group: Option<&Group>,
 ) -> Result<ProcOutput, String> {
+    if group.is_some_and(Group::stopped) {
+        return Err(STOPPED.into());
+    }
     let exe = find_program(&program).unwrap_or_else(|| PathBuf::from(&program));
     let mut cmd = Command::new(&exe);
     cmd.args(&args)
@@ -145,12 +221,22 @@ fn run_blocking(
         buf
     });
 
-    let status = match child.wait_timeout(timeout).map_err(|e| e.to_string())? {
-        Some(s) => s.code().unwrap_or(-1),
-        None => {
+    let started = Instant::now();
+    let status = loop {
+        let left = timeout.saturating_sub(started.elapsed());
+        // a process in a group looks now and then whether it is still wanted
+        let wait = group.map_or(left, |_| left.min(Duration::from_millis(50)));
+        if let Some(s) = child.wait_timeout(wait).map_err(|e| e.to_string())? {
+            break s.code().unwrap_or(-1);
+        }
+        if group.is_some_and(Group::stopped) {
+            end(&mut child);
+            return Err(STOPPED.into());
+        }
+        if started.elapsed() >= timeout {
             let _ = child.kill();
             let _ = child.wait();
-            -2
+            break -2;
         }
     };
     let stdout = out_thread.join().unwrap_or_default();
@@ -176,6 +262,8 @@ fn run_blocking(
 }
 
 /// 프로그램을 실행하고 끝날 때까지 기다린다. 종료 코드와 출력을 그대로 돌려준다.
+/// group: `stop_processes` ends it early.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn run_process(
     program: String,
@@ -184,8 +272,10 @@ pub async fn run_process(
     env: Option<HashMap<String, String>>,
     stdin: Option<String>,
     timeout_ms: Option<u64>,
+    group: Option<String>,
 ) -> Result<ProcOutput, String> {
     let timeout = Duration::from_millis(timeout_ms.unwrap_or(120_000));
+    let group = group.map(Group::join);
     let permit = process_permit().await?;
     tauri::async_runtime::spawn_blocking(move || {
         let _permit = permit;
@@ -197,6 +287,7 @@ pub async fn run_process(
             stdin,
             timeout,
             false,
+            group.as_ref(),
         )
     })
     .await
@@ -222,6 +313,7 @@ pub async fn run_process_bytes(
             None,
             Duration::from_secs(60),
             true,
+            None,
         )
     })
     .await
@@ -230,9 +322,49 @@ pub async fn run_process_bytes(
 
 #[cfg(test)]
 mod tests {
-    use super::process_permit;
+    use super::{groups, process_permit, run_blocking, stop_group, Group};
+    use std::collections::HashMap;
     use std::future::Future;
     use std::task::{Context, Poll, Waker};
+    use std::time::{Duration, Instant};
+
+    fn wait_seconds(seconds: u32, group: Option<&Group>) -> Result<i32, String> {
+        let (program, args) = if cfg!(windows) {
+            (
+                "ping",
+                vec!["-n".into(), (seconds + 1).to_string(), "127.0.0.1".into()],
+            )
+        } else {
+            ("sleep", vec![seconds.to_string()])
+        };
+        run_blocking(
+            program.into(),
+            args,
+            None,
+            HashMap::new(),
+            None,
+            Duration::from_secs(60),
+            false,
+            group,
+        )
+        .map(|out| out.status)
+    }
+
+    #[test]
+    fn stopping_a_group_ends_its_processes_and_no_others() {
+        let started = Instant::now();
+        let read = std::thread::spawn(|| wait_seconds(30, Some(&Group::join("read-1".into()))));
+        let other = std::thread::spawn(|| wait_seconds(1, Some(&Group::join("read-2".into()))));
+        std::thread::sleep(Duration::from_millis(300));
+        stop_group("read-1".into());
+        assert!(read.join().unwrap().is_err());
+        assert_eq!(other.join().unwrap(), Ok(0));
+        assert!(started.elapsed() < Duration::from_secs(20));
+        // one that arrives after its group was stopped doesn't start
+        assert!(wait_seconds(30, Some(&Group::join("read-1".into()))).is_err());
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert!(!groups().contains_key("read-2"));
+    }
 
     #[test]
     fn queued_processes_wait_without_starting_blocking_threads() {

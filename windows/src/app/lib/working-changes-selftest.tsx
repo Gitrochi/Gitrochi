@@ -42,6 +42,7 @@ export async function workingChangesSelfTest(): Promise<[boolean, string]> {
     ipc.run = async () => { unexpected.push("process"); throw new Error("Fixture blocked process"); };
     ipc.http = async () => { unexpected.push("network"); throw new Error("Fixture blocked network"); };
     store.path = "C:/gitrochi-working-changes-fixture";
+    store.showChangeRows = () => {};
     store.selection = { kind: "wip" };
     store.me = { name: "Alex Kim", email: "alex@example.com" };
     store.stage = async (files) => { staged.push(...files.map((file) => file.path)); return true; };

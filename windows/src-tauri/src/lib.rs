@@ -87,6 +87,7 @@ pub fn run() {
             preview::preview_register,
             preview::preview_resolve,
             process::run_process,
+            process::stop_processes,
             process::run_process_bytes,
             system::fs_read_base64,
             system::fs_write_temp,

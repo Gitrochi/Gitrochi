@@ -38,7 +38,7 @@ with Path(sys.argv[2]).open("a") as output:
     output.write(row + "\n")
 PYTHON
 cat >> "$TASK_TMP/main.swift" <<'SWIFT'
-@MainActor final class Counter { var count=0 }
+@MainActor final class Counter { var count=0; var visible:Set<String>=[] }
 struct Fixture: View {
  let files:[FileChange];let counter:Counter
  var body: some View {
@@ -47,7 +47,7 @@ struct Fixture: View {
     Text("Changed files").font(.headline)
     VStack(alignment:.leading,spacing:4) {
      Text("Unstaged").font(.headline)
-     ChangeList(changes:files,isSelected:{_ in counter.count+=1; return false},actionIcon:"plus.circle",onOpen:{_ in}) { _ in Button("Stage") {} }
+     ChangeList(changes:files,isSelected:{_ in counter.count+=1; return false},actionIcon:"plus.circle",onOpen:{_ in},onVisible:{ file,shown in if shown { counter.visible.insert(file.path) } else { counter.visible.remove(file.path) } }) { _ in Button("Stage") {} }
     }
    }.padding(12)
   }
@@ -75,6 +75,16 @@ struct Fixture: View {
    let duration=ContinuousClock.now-start
    precondition(counter.count > 0 && counter.count < 120, "Large Changes lists must create only nearby rows")
    results.append(["files":count,"evaluatedRows":counter.count,"initialLayout":String(describing:initial),"withDisplay":String(describing:duration)])
+   // only rows on screen ask for their line counts, also after scrolling
+   precondition(counter.visible.contains(files[0].path) && counter.visible.count < 120, "Rows on screen aren't reported")
+   func scrollView(_ view:NSView)->NSScrollView? { view as? NSScrollView ?? view.subviews.lazy.compactMap(scrollView).first }
+   let scroll=scrollView(host)!
+   for step in 1...40 {
+    scroll.contentView.scroll(to:NSPoint(x:0,y:(scroll.documentView!.frame.height-650)*CGFloat(step)/40));scroll.reflectScrolledClipView(scroll.contentView)
+    RunLoop.current.run(until:Date().addingTimeInterval(0.02))
+   }
+   precondition(counter.visible.contains(files[count-1].path), "The last row isn't reported after scrolling to it")
+   precondition(!counter.visible.contains(files[0].path) && counter.visible.count < 120, "Rows that left the screen stay reported: \(counter.visible.count)")
    window.orderOut(nil)
   }
   let data=try! JSONSerialization.data(withJSONObject:results,options:[.prettyPrinted,.sortedKeys]);print(String(data:data,encoding:.utf8)!)

@@ -8,7 +8,8 @@ final class FileWatcher {
     private let callback: ([String]) -> Void
 
     /// paths: 작업 트리와, 그 밖에 있는 git 폴더들(연결된 워크트리의 .git/worktrees/<이름>, 공용 .git)
-    init(paths: [String], callback: @escaping ([String]) -> Void) {
+    /// files: false reports only the folders in which something changed, which is far less for a busy folder
+    init(paths: [String], files: Bool = true, callback: @escaping ([String]) -> Void) {
         self.callback = callback
         var context = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
                                            retain: nil, release: nil, copyDescription: nil)
@@ -19,7 +20,7 @@ final class FileWatcher {
             watcher.callback(list)
         }
         let flags = FSEventStreamCreateFlags(kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagNoDefer
-                                             | kFSEventStreamCreateFlagFileEvents)
+                                             | (files ? kFSEventStreamCreateFlagFileEvents : 0))
         stream = FSEventStreamCreate(nil, handler, &context, paths as CFArray,
                                      FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.3, flags)
         if let stream {

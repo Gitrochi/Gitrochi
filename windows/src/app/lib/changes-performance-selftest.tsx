@@ -17,6 +17,7 @@ export async function changesPerformanceSelfTest(): Promise<[boolean, string]> {
   const original = { get: settings.get, set: settings.set, run: ipc.run, http: ipc.http };
   const memory = new Map<string, unknown>([["avatarFetch", false], ["fileViewMode", "list"]]);
   const unexpected: string[] = [], opened: string[] = [];
+  const counted = { unstaged: 0, staged: 0 };
   const store = new RepoStore();
   const host = document.createElement("div");
   Object.assign(host.style, { position: "fixed", left: "-10000px", top: "0", width: "1440px", height: "1000px", visibility: "hidden" });
@@ -30,6 +31,8 @@ export async function changesPerformanceSelfTest(): Promise<[boolean, string]> {
     store.path = "C:/gitrochi-large-changes-fixture";
     store.status = { branch: "fixture", upstream: null, ahead: 0, behind: 0, staged: [], conflicted: [], unstaged: Array.from({ length: 1000 }, (_, index) => ({ path: `src/folder-${Math.floor(index / 20)}/untracked-${String(index).padStart(4, "0")}.tsx`, oldPath: null, staged: false, kind: "untracked" })) };
     (store as unknown as { loadDiff(keepCurrent: boolean): void }).loadDiff = () => { if (store.diffSource?.kind === "working") opened.push(store.diffSource.change.path); store.changed(); };
+    // git counts the lines of these files, so only the rows near the screen may ask for them
+    store.showChangeRows = (group, files) => { counted[group] = files.length; };
     store.navigate("repository", false);
     root.render(<RepoPage store={store} openSettings={() => { unexpected.push("settings"); }} />);
     if (!await until(() => !!host.querySelector(".repository-screen > .inspector"))) return [false, "Repository screen did not mount"];
@@ -60,8 +63,9 @@ export async function changesPerformanceSelfTest(): Promise<[boolean, string]> {
     if (!await until(() => panes().length === 2 && panes().every((pane) => pane.clientHeight >= 96 && pane.scrollHeight > pane.clientHeight) && Math.abs(panes()[0].clientHeight - panes()[1].clientHeight) <= 1))
       return [false, "Long staged and unstaged lists did not share the available height: " + JSON.stringify(panes().map((pane) => ({ height: pane.clientHeight, scroll: pane.scrollHeight })))];
     const sharedHeights = panes().map((pane) => pane.clientHeight);
-    const ok = initialRows > 0 && initialRows < 100 && treeRows > 0 && treeRows < 100 && opened.length === 1 && unexpected.length === 0;
-    return [ok, JSON.stringify({ files: 1000, initialRows, treeRows, elapsedMs: Math.round(elapsed), lastFileOpened: opened.at(-1) === last, folderCollapsed: true, sharedHeights, unexpected })];
+    const ok = initialRows > 0 && initialRows < 100 && treeRows > 0 && treeRows < 100 && opened.length === 1 && unexpected.length === 0
+      && counted.unstaged > 0 && counted.unstaged < 100 && counted.staged > 0 && counted.staged < 100;
+    return [ok, JSON.stringify({ files: 1000, initialRows, treeRows, elapsedMs: Math.round(elapsed), lastFileOpened: opened.at(-1) === last, folderCollapsed: true, sharedHeights, counted, unexpected })];
   } finally {
     root.unmount(); await pause(20); host.remove();
     settings.get = original.get; settings.set = original.set; ipc.run = original.run; ipc.http = original.http;

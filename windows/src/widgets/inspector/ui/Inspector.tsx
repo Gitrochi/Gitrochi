@@ -95,6 +95,7 @@ function WorkingChanges({ store }: { store: RepoStore }) {
               isSelected={isOpen}
               onOpen={open}
               stats={store.unstagedStats}
+              onVisible={(files) => store.showChangeRows("unstaged", files)}
               action={{ icon: <CirclePlus size={14} />, tip: t("Stage"), run: (f) => void store.stage(f) }}
               menu={(c) => [
                 { label: t("Stage"), onClick: () => void store.stage([c]) },
@@ -111,6 +112,7 @@ function WorkingChanges({ store }: { store: RepoStore }) {
               isSelected={isOpen}
               onOpen={open}
               stats={store.stagedStats}
+              onVisible={(files) => store.showChangeRows("staged", files)}
               action={{ icon: <CircleMinus size={14} />, tip: t("Unstage"), run: (f) => void store.unstage(f) }}
               menu={(c) => [{ label: t("Unstage"), onClick: () => void store.unstage([c]) }, "divider", ...common(c)]}
             />

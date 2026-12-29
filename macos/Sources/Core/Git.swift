@@ -53,8 +53,8 @@ enum Git {
     /// 종료 코드가 ok 에 없으면 GitError 를 던진다.
     @discardableResult
     static func run(_ args: [String], in dir: URL, input: String? = nil, timeout: TimeInterval = 120,
-                    ok: Set<Int32> = [0], env: [String: String] = [:]) async throws -> GitResult {
-        let r = try await raw(args, in: dir, input: input, timeout: timeout, env: env)
+                    ok: Set<Int32> = [0], env: [String: String] = [:], stopOnCancel: Bool = false) async throws -> GitResult {
+        let r = try await raw(args, in: dir, input: input, timeout: timeout, env: env, stopOnCancel: stopOnCancel)
         guard ok.contains(r.status) else {
             let msg = r.stderr.trimmed.isEmpty ? r.output.trimmed : r.stderr.trimmed
             throw GitError(command: args.first ?? "", message: msg)
@@ -62,11 +62,17 @@ enum Git {
         return r
     }
 
+    /// `run` for a command that only reads: git is stopped when the task is cancelled, so an outdated read doesn't
+    /// keep working beside the one that replaced it. A command that changes the repository always runs to its end.
+    static func read(_ args: [String], in dir: URL, ok: Set<Int32> = [0]) async throws -> GitResult {
+        try await run(args, in: dir, ok: ok, stopOnCancel: true)
+    }
+
     /// 종료 코드와 상관없이 결과를 돌려준다(프로세스를 띄우지 못했을 때만 던짐).
     static func raw(_ args: [String], in dir: URL, input: String? = nil, timeout: TimeInterval = 120,
-                    env: [String: String] = [:]) async throws -> GitResult {
+                    env: [String: String] = [:], stopOnCancel: Bool = false) async throws -> GitResult {
         try await Shell.run(executable, baseArgs + args, cwd: dir,
-                            env: environment.merging(env) { _, new in new }, input: input, timeout: timeout)
+                            env: environment.merging(env) { _, new in new }, input: input, timeout: timeout, stopOnCancel: stopOnCancel)
     }
 }
 
@@ -119,12 +125,26 @@ enum Shell {
 
     private static let limiter = Limiter()
 
+    /// stopOnCancel: cancelling the task ends the program and throws CancellationError.
     static func run(_ executable: String, _ args: [String], cwd: URL, env: [String: String]? = nil,
-                    input: String? = nil, timeout: TimeInterval = 120) async throws -> GitResult {
+                    input: String? = nil, timeout: TimeInterval = 120, stopOnCancel: Bool = false) async throws -> GitResult {
         await limiter.acquire()
         defer { Task { await limiter.release() } }
-        return try await withCheckedThrowingContinuation { cont in
-            let p = Process()
+        guard stopOnCancel else { return try await launch(Process(), executable, args, cwd: cwd, env: env, input: input, timeout: timeout) }
+        try Task.checkCancellation()
+        let p = Process()
+        let result = try await withTaskCancellationHandler {
+            try await launch(p, executable, args, cwd: cwd, env: env, input: input, timeout: timeout, stopOnCancel: true)
+        } onCancel: {
+            if p.isRunning { p.terminate() }
+        }
+        try Task.checkCancellation()
+        return result
+    }
+
+    private static func launch(_ p: Process, _ executable: String, _ args: [String], cwd: URL, env: [String: String]?,
+                               input: String?, timeout: TimeInterval, stopOnCancel: Bool = false) async throws -> GitResult {
+        try await withCheckedThrowingContinuation { cont in
             p.executableURL = URL(fileURLWithPath: executable)
             p.arguments = args
             p.currentDirectoryURL = cwd
@@ -164,6 +184,8 @@ enum Shell {
                 cont.resume(throwing: GitError(command: name, message: String(localized: "Couldn't run \(name): \(error.localizedDescription)")))
                 return
             }
+            // cancelled while it was starting, before there was anything to end
+            if stopOnCancel, Task.isCancelled { p.terminate() }
             if let inPipe, let input {
                 // 입력이 파이프 버퍼보다 크면 쓰기가 막힐 수 있어 따로 쓴다(GCD 스레드를 붙잡지 않게 Thread)
                 let data = Data(input.utf8)

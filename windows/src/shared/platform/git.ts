@@ -60,6 +60,8 @@ export interface GitOptions {
   timeoutMs?: number;
   ok?: number[];
   env?: Record<string, string>;
+  /** Stops git when it aborts. Only for commands that read: one that changes the repository must run to its end. */
+  signal?: AbortSignal;
 }
 
 export interface GitResult extends ProcOutput {}
@@ -86,14 +88,17 @@ export async function gitBytes(args: string[], cwd: string): Promise<string | nu
 
 /** 종료 코드와 상관없이 결과를 돌려준다(git 을 띄우지 못했을 때만 던짐) */
 export async function gitRaw(args: string[], cwd: string, o: GitOptions = {}): Promise<GitResult> {
+  o.signal?.throwIfAborted();
   try {
     return await ipc.run(tools.path("git") ?? "git", [...baseArgs, ...args], {
       cwd,
       env: { ...baseEnv(), ...(o.env ?? {}) },
       stdin: o.input,
       timeoutMs: o.timeoutMs ?? 120_000,
+      signal: o.signal,
     });
   } catch (e) {
+    o.signal?.throwIfAborted();
     const m = String(e instanceof Error ? e.message : e);
     if (/^Couldn't run /.test(e instanceof NativeError ? e.native : m) && isWindows()) {
       throw new GitError("git", t("Couldn't find git. Install Git for Windows (https://git-scm.com/download/win) or locate git.exe in Settings > Tools."));

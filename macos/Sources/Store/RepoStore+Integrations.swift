@@ -65,37 +65,60 @@ extension RepoStore {
         do { try center.start(kind ?? center.defaultKind, in: path, task: task, permissionMode: permissionMode, host: self) } catch { errorMessage = describe(error) }
     }
 
-    /// 워크트리마다 변경 파일 수와 원격 대비 ↑↓ (에이전트 패널 카드), and other worktrees' changes for their graph rows
+    /// 워크트리마다 변경 파일 수와 원격 대비 ↑↓ (에이전트 패널 카드), and other worktrees' changes for their graph rows.
+    /// Only the worktrees that changed are read, a few at a time.
     func refreshWorktreeStats() async {
+        if worktreeRefresh == nil {
+            worktreeRefresh = Task {
+                await readChangedWorktrees()
+                if !Task.isCancelled { worktreeRefresh = nil }
+            }
+        }
+        await worktreeRefresh?.value
+    }
+
+    private func readChangedWorktrees() async {
         guard let url else { return }
-        let here = url.path
-        let list = worktrees.filter { !$0.prunable }
-        var stats: [String: WorktreeStats] = [:]
-        var status: [String: WorkingStatus] = [:]
-        for w in list where Self.samePath(w.path, here) { stats[w.path] = WorktreeStats(self.status) }
-        await withTaskGroup(of: (String, WorkingStatus?).self) { group in
-            for w in list where !Self.samePath(w.path, here) {
+        let others = otherWorktrees.filter { !$0.prunable }.map(\.path)
+        for w in worktrees where Self.samePath(w.path, url.path) {
+            let stats = WorktreeStats(status)
+            if worktreeStats[w.path] != stats { worktreeStats[w.path] = stats }
+        }
+        for path in worktreeStatus.keys where !others.contains(path) {
+            worktreeStatus[path] = nil
+            worktreeStats[path] = nil
+        }
+        await withTaskGroup(of: WorktreeRead.self) { group in
+            for (index, path) in worktreeChecks.due(others, now: ProcessInfo.processInfo.systemUptime).enumerated() {
+                if index >= WorktreeChecks.parallel, let read = await group.next() { show(read, of: url) }
+                if Task.isCancelled { return }
+                worktreeChecks.started(path)
                 group.addTask {
-                    let r = try? await Git.run(["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=normal"],
-                                               in: URL(fileURLWithPath: w.path, isDirectory: true))
-                    return (w.path, r.map { Parsers.status($0.data) })
+                    let started = ProcessInfo.processInfo.systemUptime
+                    let r = try? await Git.read(["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=normal"],
+                                                in: URL(fileURLWithPath: path, isDirectory: true))
+                    return WorktreeRead(path: path, status: r.map { Parsers.status($0.data) }, took: ProcessInfo.processInfo.systemUptime - started)
                 }
             }
-            for await (path, st) in group {
-                guard let st else { continue }
-                status[path] = st
-                stats[path] = WorktreeStats(st)
-            }
+            for await read in group { show(read, of: url) }
         }
-        guard self.url?.path == here else { return }
-        if stats != worktreeStats { worktreeStats = stats }
-        if status != worktreeStatus {
-            worktreeStatus = status
-            // a worktree gained or lost its changes (or moved its HEAD): redraw the graph with its row
-            if let drawn = drawnPendingKey, drawn != Self.pendingKey(pendingWorktrees(worktrees)) {
-                Task { await reload(quiet: true) }
-            }
-        }
+        // a worktree gained or lost its changes (or moved its HEAD): redraw the graph with its row
+        if !Task.isCancelled, self.url == url, let drawn = drawnPendingKey, drawn != Self.pendingKey(pendingWorktrees(worktrees)) { readSoon(.full) }
+    }
+
+    private struct WorktreeRead {
+        let path: String
+        /// nil when the folder is gone
+        let status: WorkingStatus?
+        let took: TimeInterval
+    }
+
+    private func show(_ read: WorktreeRead, of repository: URL) {
+        if Task.isCancelled || url != repository { return }
+        worktreeChecks.finished(read.path, took: read.took, now: ProcessInfo.processInfo.systemUptime)
+        let stats = read.status.map(WorktreeStats.init)
+        if worktreeStatus[read.path] != read.status { worktreeStatus[read.path] = read.status }
+        if worktreeStats[read.path] != stats { worktreeStats[read.path] = stats }
     }
 }
 

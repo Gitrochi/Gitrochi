@@ -185,9 +185,13 @@ final class RepoStore: Identifiable {
     // MARK: 워크트리·호스팅·Claude
     var worktrees: [Worktree] = []
     var worktreeStats: [String: WorktreeStats] = [:]
-    /// Other worktrees' status (they aren't watched, so it is polled while this tab is in front)
+    /// Other worktrees' status, read again while this tab is in front and they change
     var worktreeStatus: [String: WorkingStatus] = [:]
     @ObservationIgnored private var worktreePoll: Task<Void, Never>?
+    @ObservationIgnored var worktreeRefresh: Task<Void, Never>?
+    @ObservationIgnored var worktreeChecks = WorktreeChecks()
+    /// Tells which of the worktrees outside this folder changed
+    @ObservationIgnored private var worktreeWatcher: (paths: [String], watcher: FileWatcher)?
     private(set) var remoteURLs: [String: String] = [:]
     var target: RepoTarget?
     var pullRequests: [PullRequest] = []
@@ -275,20 +279,28 @@ final class RepoStore: Identifiable {
     private var watcher: FileWatcher?
     /// 여러 워크트리가 함께 쓰는 .git(연결된 워크트리면 gitDir 과 다르다)
     private var commonDir: URL?
-    private var reloadGeneration = 0
-    /// 상태만 다시 읽는 가벼운 새로 고침의 세대(전체 새로 고침이 시작되면 함께 올라간다)
+    /// Every read of the repository goes through here, one at a time
+    @ObservationIgnored private lazy var reads = ReadQueue(read: { [weak self] in await self?.read($0) }, idle: { [weak self] in
+        // what changed while it was read waits for the next one
+        if let self, self.pendingKind != nil, self.isActive { self.readChangesSoon() }
+    })
+    /// Counts the reads of the status (a full read includes it)
     private var statusGeneration = 0
     var workContentRevision: Int { statusGeneration }
     private var watchTask: Task<Void, Never>?
     /// 파일 감시가 모아 둔 새로 고침 종류(전체가 상태만보다 우선)
-    private var pendingKind: ReloadKind?
+    private var pendingKind: ReadKind?
     /// 마지막으로 인덱스를 새로 고친 때와 그 뒤 .git/index 의 수정 시각(우리가 쓴 변경엔 다시 읽지 않게)
     private var lastIndexRefresh: Date?
     private var ownIndexStamp: Date?
     /// 마지막으로 그래프를 만든 git log 출력·'작업 중인 변경' 행 여부·HEAD — 같으면 다시 해석·배치하지 않는다
     private var lastLog: (data: Data, wip: Bool, head: String?, pending: String)?
 
-    enum ReloadKind: Comparable { case status, full }
+    /// The rows of the working changes on screen, whose lines are counted
+    @ObservationIgnored private var unstagedRows = LineStatRequests()
+    @ObservationIgnored private var stagedRows = LineStatRequests()
+    @ObservationIgnored private var lineStatTask: Task<Void, Never>?
+
     var detailTask: Task<Void, Never>?
     var diffTask: Task<Void, Never>?
 
@@ -313,7 +325,7 @@ final class RepoStore: Identifiable {
             pendingReload = false
             let k = pendingKind ?? .full
             pendingKind = nil
-            if k == .full { await reload(quiet: true) } else { await reloadStatus() }
+            await reads.run(k, quiet: true)
         }
     }
 
@@ -361,13 +373,13 @@ final class RepoStore: Identifiable {
         }
         await reload()
         selectDefault()
-        if worktrees.count > 1 { Task { await refreshWorktreeStats() } }
+        Task { await refreshWorktreeStats() }
         if worktreePoll == nil {
             worktreePoll = Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(5))
                     guard let self else { return }
-                    if self.isActive, NSApp.isActive, self.worktrees.count > 1 { await self.refreshWorktreeStats() }
+                    if self.isActive, NSApp.isActive { await self.refreshWorktreeStats() }
                 }
             }
         }
@@ -514,6 +526,10 @@ final class RepoStore: Identifiable {
         area = .changes; historySelection = nil; changesDiff = nil; historyDiff = nil
         changesInspect = nil; historyInspect = nil; operationNotice = nil
         summary = ""; message = ""; amend = false; mergeMessageFilled = false
+        reads.cancel(); pendingKind = nil
+        lineStatTask?.cancel(); lineStatTask = nil
+        unstagedStats = [:]; stagedStats = [:]; unstagedRows.invalidate(); stagedRows.invalidate()
+        worktreeRefresh?.cancel(); worktreeRefresh = nil; worktreeChecks = WorktreeChecks(); worktreeWatcher = nil
         worktrees = []; worktreeStats = [:]; worktreeStatus = [:]; remoteURLs = [:]; target = nil; pullRequests = []; prState = .idle
         aiWorking = nil; aiNotice = nil; commitMessageFailure = nil; explanations = [:]; explaining = []; explainFailures = [:]; undoStack = []
         ciBadgeTask?.cancel(); ciBadgeTask = nil
@@ -539,7 +555,7 @@ final class RepoStore: Identifiable {
     private static func timedStatus(_ url: URL) async throws -> (GitResult, Duration) {
         let clock = ContinuousClock()
         let start = clock.now
-        let r = try await Git.run(statusArgs, in: url)
+        let r = try await Git.read(statusArgs, in: url)
         return (r, clock.now - start)
     }
 
@@ -562,30 +578,41 @@ final class RepoStore: Identifiable {
     /// The graph key the last full reload drew its worktree rows with
     var drawnPendingKey: String? { lastLog?.pending }
 
+    /// Reads the whole repository again, replacing a read under way: what changed since that one started isn't in it.
     func reload(quiet: Bool = false) async {
+        await reads.run(.full, quiet: quiet)
+    }
+
+    /// One read, run by the queue; cancelled when a newer one takes over.
+    private func read(_ request: ReadQueue.Request) async {
+        guard url != nil else { return }
+        guard request.kind == .full else { return await readStatus() }
+        // it covers what the watcher reported until now
+        watchTask?.cancel()
+        pendingKind = nil
+        pendingReload = false
+        await readAll(quiet: request.quiet)
+    }
+
+    private func readAll(quiet: Bool) async {
         guard let url else { return }
-        reloadGeneration += 1
         statusGeneration += 1
-        let gen = reloadGeneration
         let started = ContinuousClock.now
-        defer { Self.trace("full reload \(ContinuousClock.now - started)") }
+        defer { Self.trace("full reload \(ContinuousClock.now - started)\(Task.isCancelled ? " (stopped)" : "")") }
         do {
             async let statusR = Self.timedStatus(url)
-            async let logR = Git.run(["log"] + logScope + ["--date-order", "-n", String(limit + 1),
-                                      "--format=" + Parsers.logFormat], in: url, ok: [0, 128])
-            async let refsR = Git.run(["for-each-ref", "--format=" + Parsers.refFormat,
-                                       "refs/heads", "refs/remotes", "refs/tags"], in: url)
-            async let stashR = Git.run(["stash", "list", "--format=" + Parsers.stashFormat], in: url, ok: [0, 1, 128])
-            async let headR = Git.run(["rev-parse", "--verify", "-q", "HEAD"], in: url, ok: [0, 1, 128])
+            async let logR = Git.read(["log"] + logScope + ["--date-order", "-n", String(limit + 1),
+                                       "--format=" + Parsers.logFormat], in: url, ok: [0, 128])
+            async let refsR = Git.read(["for-each-ref", "--format=" + Parsers.refFormat,
+                                        "refs/heads", "refs/remotes", "refs/tags"], in: url)
+            async let stashR = Git.read(["stash", "list", "--format=" + Parsers.stashFormat], in: url, ok: [0, 1, 128])
+            async let headR = Git.read(["rev-parse", "--verify", "-q", "HEAD"], in: url, ok: [0, 1, 128])
             // capped like the log: only loaded rows can show the pill
-            async let unpushedR = Git.run(["rev-list", "-n", String(limit), "--branches", "--not", "--remotes"], in: url, ok: [0, 128])
-            async let remoteR = Git.run(["remote", "-v"], in: url)
-            async let worktreeR = Git.run(["worktree", "list", "--porcelain", "-z"], in: url, ok: [0, 128])
-            async let unstagedNumR = Git.run(["diff", "--no-ext-diff", "--numstat", "-z"], in: url, ok: [0, 128])
-            async let stagedNumR = Git.run(["diff", "--cached", "--no-ext-diff", "-M", "--numstat", "-z"], in: url, ok: [0, 128])
-            let ((st, statusTime), lg, rf, sh, hd, rm, wt) = try await (statusR, logR, refsR, stashR, headR, remoteR, worktreeR)
-            let (un, sn, up) = try await (unstagedNumR, stagedNumR, unpushedR)
-            guard gen == reloadGeneration, self.url == url else { return }
+            async let unpushedR = Git.read(["rev-list", "-n", String(limit), "--branches", "--not", "--remotes"], in: url, ok: [0, 128])
+            async let remoteR = Git.read(["remote", "-v"], in: url)
+            async let worktreeR = Git.read(["worktree", "list", "--porcelain", "-z"], in: url, ok: [0, 128])
+            let ((st, statusTime), lg, rf, sh, hd, rm, wt, up) = try await (statusR, logR, refsR, stashR, headR, remoteR, worktreeR, unpushedR)
+            guard !Task.isCancelled, self.url == url else { return }
 
             let newStatus = Parsers.status(st.data)
             let head = hd.status == 0 ? hd.output.trimmed : nil
@@ -597,7 +624,7 @@ final class RepoStore: Identifiable {
             var graph: (commits: [Commit], layout: (rows: [GraphRow], maxLanes: Int), more: Bool)?
             if lastLog?.data != lg.data || lastLog?.wip != wip || lastLog?.head != head || lastLog?.pending != pendingKey || entries.isEmpty {
                 var commits = await Task.detached(priority: .userInitiated) { Parsers.log(lg.data) }.value
-                guard gen == reloadGeneration, self.url == url else { return }
+                guard !Task.isCancelled, self.url == url else { return }
                 let more = commits.count > limit
                 if more { commits.removeLast(commits.count - limit) }
                 if wip { commits.insert(.wip(parent: head), at: 0) }
@@ -609,7 +636,7 @@ final class RepoStore: Identifiable {
                 let layout = await Task.detached(priority: .userInitiated) { GraphLayout.compute(list) }.value
                 graph = (list, layout, more)
             }
-            guard gen == reloadGeneration, self.url == url else { return }
+            guard !Task.isCancelled, self.url == url else { return }
             if graph != nil { lastLog = (lg.data, wip, head, pendingKey) }
             Self.trace("  graph \(graph == nil ? "reused" : "rebuilt (\(graph!.commits.count) commits)"), status \(statusTime)")
             // Refs may have moved; the index catches up in the background (a no-op when current).
@@ -632,8 +659,8 @@ final class RepoStore: Identifiable {
                 let stats = WorktreeStats(newStatus)
                 if worktreeStats[here.path] != stats { worktreeStats[here.path] = stats }
             }
-            update(\.unstagedStats, Parsers.numstat(un.data))
-            update(\.stagedStats, Parsers.numstat(sn.data))
+            watchWorktrees()
+            countLinesAgain()
             let newTarget = Hosting.target(remotes: remotes, urls: remoteURLs,
                                            gitlabHosts: AccountStore.shared.accounts(for: .gitlab).map(\.host), sshAliases: AccountStore.shared.sshHostAliases)
             if let t = newTarget, t.provider == .github { AvatarStore.shared.noteGitHubRepo(t.path) }
@@ -667,7 +694,7 @@ final class RepoStore: Identifiable {
             }
             refreshIndexIfSlow(statusTime)
         } catch {
-            guard gen == reloadGeneration, !quiet else { return }
+            guard !Task.isCancelled, !quiet else { return }
             errorMessage = describe(error)
         }
     }
@@ -679,76 +706,124 @@ final class RepoStore: Identifiable {
 
     /// 바뀐 파일로 필요한 새로 고침을 고른다:
     /// 작업 트리 파일·.git/index 만 바뀌었으면 상태만, HEAD·브랜치·태그·packed-refs·FETCH_HEAD 등이 바뀌었으면 전체.
-    private func fileSystemChanged(_ paths: [String]) {
+    /// elsewhere: the paths come from another worktree's folder, which may also hold this one, watched on its own.
+    private func fileSystemChanged(_ paths: [String], elsewhere: Bool = false) {
         guard let root = url?.path else { return }
-        let gitDirs = Set([gitDir?.path ?? root + "/.git", commonDir?.path].compactMap { $0 })
-        var kind: ReloadKind?
-        var stagedSnapshotChanged = false
-        for p in paths {
-            if let g = gitDirs.first(where: { p == $0 || p.hasPrefix($0 + "/") }) {
-                let rel = p == g ? "" : String(p.dropFirst(g.count + 1))
-                // gitrochi/ holds the repository index, which syncs after reloads: watching it would loop.
-                if rel.isEmpty || rel.hasPrefix("objects") || rel.hasPrefix("logs/") || rel.hasSuffix(".lock") || rel.hasPrefix("lfs/")
-                    || rel.hasPrefix("gitrochi/") {
-                    continue
-                }
-                if rel == "index" {
-                    // 우리가 방금 새로 고쳐 쓴 인덱스면 다시 읽을 것 없음
-                    if let own = ownIndexStamp, own == indexModified() { continue }
-                    stagedSnapshotChanged = true
-                    kind = max(kind ?? .status, .status)
-                } else {
-                    if rel == "HEAD" || rel.hasPrefix("refs/") || rel == "packed-refs" { stagedSnapshotChanged = true }
-                    kind = .full
-                }
-            } else {
-                kind = max(kind ?? .status, .status)
-            }
-            if kind == .full { break }
+        let git = gitDir?.path ?? root + "/.git"
+        let others = otherWorktrees.map { RepositoryChange.Place.Other(path: $0.path, branch: $0.branch, isMain: $0.isMain) }
+        let change = RepositoryChange(paths, in: .init(root: root, gitDir: git, commonDir: commonDir?.path ?? git, others: others)) {
+            // 우리가 방금 새로 고쳐 쓴 인덱스면 다시 읽을 것 없음
+            ownIndexStamp.map { $0 == indexModified() } ?? false
         }
-        if stagedSnapshotChanged { queueCommitImpactValidation() }
-        guard let kind else { return }
+        worktreeChecks.changed(change.worktrees)
+        if elsewhere { return }
+        if change.snapshot { queueCommitImpactValidation() }
+        if let kind = change.read { readSoon(kind) }
+    }
+
+    /// Reads the repository once its files settle. Unlike `reload` it lets a read under way finish.
+    func readSoon(_ kind: ReadKind) {
         pendingKind = max(pendingKind ?? kind, kind)
         guard isActive else { pendingReload = true; return }
+        // the queue comes back to it once the read under way is done
+        if !reads.isReading { readChangesSoon() }
+    }
+
+    private func readChangesSoon() {
         watchTask?.cancel()
         watchTask = Task {
-            try? await Task.sleep(for: .milliseconds(500))
-            guard !Task.isCancelled, busy == nil else { return }
-            let k = pendingKind ?? .full
+            try? await Task.sleep(for: reads.delay)
+            guard !Task.isCancelled, busy == nil, !reads.isReading, let kind = pendingKind else { return }
             pendingKind = nil
-            if k == .full { await reload(quiet: true) } else { await reloadStatus() }
+            await reads.run(kind, quiet: true)
         }
     }
 
-    /// 가벼운 새로 고침: 작업 트리·스테이지 상태와 줄 수만(커밋 목록·브랜치는 그대로).
+    /// 가벼운 새로 고침: 작업 트리·스테이지 상태만(커밋 목록·브랜치는 그대로).
     /// 변경이 생기거나 다 없어져 '작업 중인 변경' 행이 생기고 없어지면 전체를 다시 읽는다.
-    func reloadStatus() async {
+    private func readStatus() async {
         guard let url else { return }
         statusGeneration += 1
-        let gen = statusGeneration
         let started = ContinuousClock.now
-        defer { Self.trace("status reload \(ContinuousClock.now - started)") }
+        defer { Self.trace("status reload \(ContinuousClock.now - started)\(Task.isCancelled ? " (stopped)" : "")") }
         do {
-            async let statusR = Self.timedStatus(url)
-            async let unstagedNumR = Git.run(["diff", "--no-ext-diff", "--numstat", "-z"], in: url, ok: [0, 128])
-            async let stagedNumR = Git.run(["diff", "--cached", "--no-ext-diff", "-M", "--numstat", "-z"], in: url, ok: [0, 128])
-            let ((st, statusTime), un, sn) = try await (statusR, unstagedNumR, stagedNumR)
-            guard gen == statusGeneration, self.url == url else { return }
+            let (st, statusTime) = try await Self.timedStatus(url)
+            guard !Task.isCancelled, self.url == url else { return }
             let newStatus = Parsers.status(st.data)
             if newStatus.isEmpty != status.isEmpty || newStatus.branch != status.branch {
-                await reload(quiet: true)
+                await readAll(quiet: true)
                 return
             }
             update(\.status, newStatus)
-            update(\.unstagedStats, Parsers.numstat(un.data))
-            update(\.stagedStats, Parsers.numstat(sn.data))
+            countLinesAgain()
             update(\.repoState, detectState())
             prefillMergeMessage()
             fixSelection()
             refreshIndexIfSlow(statusTime)
         } catch {
-            await reload(quiet: true)
+            guard !Task.isCancelled else { return }
+            await readAll(quiet: true)
         }
+    }
+
+    // MARK: - Other worktrees
+
+    var otherWorktrees: [Worktree] {
+        guard let root = url?.path else { return [] }
+        return worktrees.filter { !Self.samePath($0.path, root) }
+    }
+
+    /// Notices changes in the worktrees outside this folder; this folder's own watcher sees those inside it.
+    private func watchWorktrees() {
+        guard let root = url?.path else { return }
+        let paths = otherWorktrees.filter { !$0.prunable && !$0.path.hasPrefix(root + "/") }.map(\.path)
+        if paths == worktreeWatcher?.paths ?? [] { return }
+        worktreeWatcher = paths.isEmpty ? nil : (paths, FileWatcher(paths: paths, files: false) { [weak self] folders in
+            Task { @MainActor in self?.fileSystemChanged(folders, elsewhere: true) }
+        })
+    }
+
+    // MARK: - Line counts of the working changes
+
+    /// A changed file's row came on screen or left it.
+    func changeRow(_ change: FileChange, visible: Bool) {
+        if change.staged {
+            if visible { stagedRows.show(change) } else { stagedRows.hide(change) }
+        } else {
+            if visible { unstagedRows.show(change) } else { unstagedRows.hide(change) }
+        }
+        if visible { countVisibleLines() }
+    }
+
+    /// The numbers already on screen stay until the new ones are there.
+    private func countLinesAgain() {
+        unstagedRows.invalidate()
+        stagedRows.invalidate()
+        countVisibleLines()
+    }
+
+    private func countVisibleLines() {
+        guard lineStatTask == nil, let url else { return }
+        lineStatTask = Task {
+            // rows appear one after another while the list draws or scrolls
+            try? await Task.sleep(for: .milliseconds(80))
+            while !Task.isCancelled {
+                let unstaged = unstagedRows.take(), staged = stagedRows.take()
+                if unstaged.isEmpty, staged.isEmpty { break }
+                let unstagedLines = await Self.countLines(unstaged, ["diff", "--no-ext-diff", "--numstat", "-z"], in: url)
+                let stagedLines = await Self.countLines(staged, ["diff", "--cached", "--no-ext-diff", "-M", "--numstat", "-z"], in: url)
+                // another repository opened; it counts in a task of its own
+                if Task.isCancelled { return }
+                update(\.unstagedStats, unstagedStats.merging(unstagedLines) { $1 })
+                update(\.stagedStats, stagedStats.merging(stagedLines) { $1 })
+            }
+            if !Task.isCancelled { lineStatTask = nil }
+        }
+    }
+
+    private static func countLines(_ files: [FileChange], _ command: [String], in url: URL) async -> [String: LineStat] {
+        guard !files.isEmpty, let r = try? await Git.read(command + ["--"] + files.flatMap(\.paths), in: url, ok: [0, 128]) else { return [:] }
+        return Parsers.numstat(r.data)
     }
 
     private func indexModified() -> Date? {

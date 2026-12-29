@@ -1,5 +1,9 @@
 import { RepositoryConfirmationGuard } from "../../lib/confirmation-guard";
+import { LineStatRequests } from "../../lib/line-stat-requests";
 import { PinnedRefs } from "../../lib/pinned-refs";
+import { allSettled, type ReadKind, ReadQueue, type ReadRequest, widerRead } from "../../lib/read-queue";
+import { repositoryChange } from "../../lib/repository-change";
+import { WorktreeChecks } from "../../lib/worktree-checks";
 import type { AgentHost } from "@/entities/agent";
 import { destinationAvailable, isWorkspaceDestination, restoredDestination, returnsToRepository, type WorkspaceDestination } from "@/entities/git";
 import { avatars } from "@/entities/avatar";
@@ -10,7 +14,7 @@ import * as Hosting from "@/entities/hosting";
 import { accounts, type PullRequestReview } from "@/entities/hosting";
 import { type BrowserSession, TerminalSession, type TerminalSpec, type TermNode } from "@/entities/terminal";
 import { ipc } from "@/shared/api";
-import { addRecent, basename, env, joinPath, samePath, settings, slash } from "@/shared/config";
+import { addRecent, basename, env, joinPath, samePath, samePathKey, settings, slash } from "@/shared/config";
 import { t } from "@/shared/i18n";
 import { Observable } from "@/shared/lib";
 import { describe, git, type GitOptions, gitRaw, repoIndex, unsafeRepository } from "@/shared/platform";
@@ -276,13 +280,27 @@ export abstract class RepoCore extends Observable implements AgentHost {
   /** Brings forward another tab already showing path; false if there is none */
   showTab: ((path: string) => boolean) | null = null;
 
-  protected reloadGeneration = 0;
+  /** Every read of the repository goes through here, one at a time */
+  protected readonly reads = new ReadQueue(
+    (request, signal) => this.read(request, signal),
+    // what changed while it was read waits for the next one
+    () => { if (this.pendingKind && this.isActive) this.readChangesSoon(); },
+  );
+  /** The rows of the working changes on screen, whose lines are counted */
+  private readonly unstagedRows = new LineStatRequests();
+  private readonly stagedRows = new LineStatRequests();
+  private lineStats: AbortController | null = null;
+  protected readonly worktreeChecks = new WorktreeChecks();
+  /** Stops reading the other worktrees */
+  protected worktreeReads: AbortController | null = null;
+  /** Watches of the worktrees outside this folder, by path */
+  private worktreeWatches = new Map<string, () => void>();
   protected watchIds: string[] = [];
   protected unlisten: (() => void)[] = [];
   protected watchTimer: ReturnType<typeof setTimeout> | null = null;
   /** 파일 감시가 모아 둔 새로 고침 종류(전체가 상태만보다 우선) */
-  protected pendingKind: "status" | "full" | null = null;
-  /** 상태만 다시 읽는 가벼운 새로 고침의 세대(전체 새로 고침이 시작되면 함께 올라간다) */
+  protected pendingKind: ReadKind | null = null;
+  /** Counts the reads of the status (a full read includes it) */
   protected statusGeneration = 0;
   /** 마지막으로 그래프·브랜치를 만든 git 출력 — 같으면 다시 해석·배치하지 않는다(행 객체도 그대로라 화면이 다시 그리지 않음) */
   protected lastLog: { out: string; wip: boolean; head: string | null; pending: string } | null = null;
@@ -348,6 +366,12 @@ export abstract class RepoCore extends Observable implements AgentHost {
     }
   }
 
+  /** The changed files whose rows are on screen in one group of the working changes */
+  showChangeRows(group: "unstaged" | "staged", files: FileChange[]) {
+    (group === "staged" ? this.stagedRows : this.unstagedRows).show(files);
+    void this.countVisibleLines();
+  }
+
   /** quick: switching worktrees, so skip the minimum loading animation */
   async open(folder: string, quick = false): Promise<{ kind: "opened" } | { kind: "notRepository"; path: string } | { kind: "failed"; message: string }> {
     const started = Date.now();
@@ -403,10 +427,10 @@ export abstract class RepoCore extends Observable implements AgentHost {
     this.selectDefault();
     this.restoreWorkspaceDestination();
     if (requestedPage) this.navigate(requestedPage);
-    if (this.worktrees.length > 1) void this.refreshWorktreeStats();
+    void this.refreshWorktreeStats();
     void this.restoreTerminals();
     this.worktreePoll ??= setInterval(() => {
-      if (this.isActive && document.hasFocus() && this.worktrees.length > 1) void this.refreshWorktreeStats();
+      if (this.isActive && document.hasFocus()) void this.refreshWorktreeStats();
     }, 5000);
     // 로딩 화면이 번쩍 지나가지 않게 애니메이션 한 호흡(약 0.9초)은 보여 준다
     const shown = Date.now() - started;
@@ -491,8 +515,49 @@ export abstract class RepoCore extends Observable implements AgentHost {
   protected stopWatching() {
     for (const id of this.watchIds) void ipc.watchStop(id);
     for (const u of this.unlisten) u();
+    for (const stop of this.worktreeWatches.values()) stop();
     this.watchIds = [];
     this.unlisten = [];
+    this.worktreeWatches.clear();
+  }
+
+  protected get otherWorktrees(): Worktree[] {
+    return this.worktrees.filter((w) => !samePath(w.path, this.path));
+  }
+
+  /** Notices changes in the worktrees outside this folder; this folder's own watch sees those inside it. */
+  private watchWorktrees() {
+    const root = samePathKey(this.path ?? "") + "/";
+    const paths = this.otherWorktrees.filter((w) => !w.prunable && !samePathKey(w.path).startsWith(root)).map((w) => w.path);
+    for (const [path, stop] of this.worktreeWatches) {
+      if (paths.includes(path)) continue;
+      stop();
+      this.worktreeWatches.delete(path);
+    }
+    for (const path of paths) {
+      if (this.worktreeWatches.has(path)) continue;
+      const id = crypto.randomUUID();
+      let unlisten: (() => void) | null = null;
+      let stopped = false;
+      this.worktreeWatches.set(path, () => {
+        stopped = true;
+        unlisten?.();
+        void ipc.watchStop(id);
+      });
+      void (async () => {
+        try {
+          // it may also hold this folder, which is watched on its own, so only the worktrees are looked at
+          unlisten = await ipc.onWatch(id, (files) => this.worktreeChecks.changed(this.changeOf(files).worktrees));
+          if (!stopped) await ipc.watchStart(id, path);
+          if (stopped) {
+            unlisten();
+            void ipc.watchStop(id);
+          }
+        } catch {
+          /* Without a watch it is still read once a minute */
+        }
+      })();
+    }
   }
 
   protected resetState() {
@@ -540,7 +605,17 @@ export abstract class RepoCore extends Observable implements AgentHost {
     this.lastLog = null;
     this.undoStack = [];
     this.lastRefs = null;
+    this.reads.cancel();
     this.pendingKind = null;
+    this.lineStats?.abort();
+    this.lineStats = null;
+    this.unstagedStats = {};
+    this.stagedStats = {};
+    this.unstagedRows.invalidate();
+    this.stagedRows.invalidate();
+    this.worktreeReads?.abort();
+    this.worktreeReads = null;
+    this.worktreeChecks.clear();
     this.commonDir = null;
     this.selection = null;
     this.detail = null;
@@ -619,18 +694,20 @@ export abstract class RepoCore extends Observable implements AgentHost {
 
   // MARK: - 새로 고침
 
-  protected latestReload: Promise<void> | null = null;
-
-  /** 저장소를 다시 읽는다. 도중에 더 새 읽기가 시작되면 그것까지 기다린다(부른 쪽이 늘 최신 상태를 보게). */
+  /** Reads the whole repository again, replacing a read under way: what changed since that one started isn't in it. */
   async reload(quiet = false) {
-    const p = this.readAll(quiet);
-    this.latestReload = p;
-    await p;
-    while (this.latestReload && this.latestReload !== p) {
-      const q: Promise<void> = this.latestReload;
-      await q;
-      if (this.latestReload === q) break;
-    }
+    await this.reads.run("full", quiet);
+  }
+
+  /** One read, run by the queue; the signal aborts when a newer one takes over. */
+  private async read(request: ReadRequest, signal: AbortSignal) {
+    if (!this.path) return;
+    if (request.kind === "status") return this.readStatus(signal);
+    // it covers what the watcher reported until now
+    if (this.watchTimer) clearTimeout(this.watchTimer);
+    this.pendingKind = null;
+    this.pendingReload = false;
+    await this.readAll(request.quiet, signal);
   }
 
   /** Other worktrees with uncommitted changes: each gets a row above its HEAD in the graph */
@@ -638,27 +715,24 @@ export abstract class RepoCore extends Observable implements AgentHost {
     return worktrees.filter((w) => !w.prunable && !!w.head && !samePath(w.path, this.path) && !statusIsEmpty(this.worktreeStatus[w.path] ?? emptyStatus()));
   }
 
-  protected async readAll(quiet: boolean) {
+  private async readAll(quiet: boolean, signal: AbortSignal) {
     const path = this.path;
     if (!path) return;
-    const gen = ++this.reloadGeneration;
     this.statusGeneration++;
     const started = performance.now();
     try {
-      const [[st, statusMs], lg, rf, sh, hd, rm, wt, un, sn, up] = await Promise.all([
-        this.timedStatus(),
-        this.g(["log", ...this.logScope, "--date-order", "-n", String(this.limit + 1), "--format=" + P.logFormat], { ok: [0, 128] }),
-        this.g(["for-each-ref", "--format=" + P.refFormat, "refs/heads", "refs/remotes", "refs/tags"]),
-        this.g(["stash", "list", "--format=" + P.stashFormat], { ok: [0, 1, 128] }),
-        this.g(["rev-parse", "--verify", "-q", "HEAD"], { ok: [0, 1, 128] }),
-        this.g(["remote", "-v"]),
-        this.g(["worktree", "list", "--porcelain", "-z"], { ok: [0, 128] }),
-        this.g(["diff", "--no-ext-diff", "--numstat", "-z"], { ok: [0, 128] }),
-        this.g(["diff", "--cached", "--no-ext-diff", "-M", "--numstat", "-z"], { ok: [0, 128] }),
+      const [[st, statusMs], lg, rf, sh, hd, rm, wt, up] = await allSettled([
+        this.timedStatus(signal),
+        this.g(["log", ...this.logScope, "--date-order", "-n", String(this.limit + 1), "--format=" + P.logFormat], { ok: [0, 128], signal }),
+        this.g(["for-each-ref", "--format=" + P.refFormat, "refs/heads", "refs/remotes", "refs/tags"], { signal }),
+        this.g(["stash", "list", "--format=" + P.stashFormat], { ok: [0, 1, 128], signal }),
+        this.g(["rev-parse", "--verify", "-q", "HEAD"], { ok: [0, 1, 128], signal }),
+        this.g(["remote", "-v"], { signal }),
+        this.g(["worktree", "list", "--porcelain", "-z"], { ok: [0, 128], signal }),
         // capped like the log: only loaded rows can show the pill
-        this.g(["rev-list", "-n", String(this.limit), "--branches", "--not", "--remotes"], { ok: [0, 128] }),
+        this.g(["rev-list", "-n", String(this.limit), "--branches", "--not", "--remotes"], { ok: [0, 128], signal }),
       ]);
-      if (gen !== this.reloadGeneration || this.path !== path) return;
+      if (signal.aborted || this.path !== path) return;
 
       const newStatus = P.parseStatus(st.stdout);
       const head = hd.status === 0 ? hd.stdout.trim() : null;
@@ -671,7 +745,7 @@ export abstract class RepoCore extends Observable implements AgentHost {
         !!this.lastLog && this.lastLog.out === lg.stdout && this.lastLog.wip === wip && this.lastLog.head === head && this.lastLog.pending === pendingKey && this.entries.length > 0;
       if (!sameLog) {
         let commits = await P.parseLogAsync(lg.stdout);
-        if (gen !== this.reloadGeneration || this.path !== path) return;
+        if (signal.aborted || this.path !== path) return;
         const more = commits.length > this.limit;
         if (more) commits = commits.slice(0, this.limit);
         if (wip) commits.unshift(wipCommit(head));
@@ -682,7 +756,7 @@ export abstract class RepoCore extends Observable implements AgentHost {
           this.emit();
         }
         const layout = await layoutGraphAsync(commits);
-        if (gen !== this.reloadGeneration || this.path !== path) return;
+        if (signal.aborted || this.path !== path) return;
         this.hasMore = more;
         this.maxLanes = layout.maxLanes;
         this.entries = commits.map((c, i) => ({ commit: c, row: layout.rows[i] }));
@@ -714,8 +788,8 @@ export abstract class RepoCore extends Observable implements AgentHost {
       const here = worktrees.find((w) => samePath(w.path, path));
       const stats = here && P.worktreeStats(newStatus);
       if (here && JSON.stringify(stats) !== JSON.stringify(this.worktreeStats[here.path])) this.worktreeStats = { ...this.worktreeStats, [here.path]: stats! };
-      this.unstagedStats = P.parseNumstat(un.stdout);
-      this.stagedStats = P.parseNumstat(sn.stdout);
+      this.watchWorktrees();
+      this.countLinesAgain();
       const newTarget = Hosting.findTarget(
         this.remotes,
         this.remoteURLs,
@@ -745,7 +819,7 @@ export abstract class RepoCore extends Observable implements AgentHost {
       // Refs may have moved; the repository index catches up in the background (a no-op when current).
       void repoIndex.refresh(path);
     } catch (e) {
-      if (gen !== this.reloadGeneration || quiet) return;
+      if (signal.aborted || quiet) return;
       this.fail(e);
     }
   }
@@ -761,74 +835,68 @@ export abstract class RepoCore extends Observable implements AgentHost {
    */
   protected fileSystemChanged(paths: string[]) {
     if (!this.path || !paths.length) return;
-    const gitDirs = [this.gitDir ?? joinPath(this.path, ".git"), this.commonDir].filter((d): d is string => !!d).map((d) => slash(d).toLowerCase());
-    let kind: "status" | "full" | null = null;
-    for (const raw of paths) {
-      if (raw === "*") {
-        kind = "full";
-        break;
-      }
-      const p = slash(raw).toLowerCase();
-      const g = gitDirs.find((d) => p === d || p.startsWith(d + "/"));
-      if (g) {
-        const rel = p === g ? "" : p.slice(g.length + 1);
-        // gitrochi/ holds the repository index, which syncs after reloads: watching it would loop.
-        if (!rel || rel.startsWith("objects") || rel.startsWith("logs/") || rel.endsWith(".lock") || rel.startsWith("lfs/") || rel.startsWith("gitrochi/")) continue;
-        if (rel === "index") {
-          kind ??= "status";
-          continue;
-        }
-        kind = "full";
-        break;
-      }
-      kind ??= "status";
-    }
-    if (!kind) return;
-    this.pendingKind = this.pendingKind === "full" || kind === "full" ? "full" : "status";
+    const change = this.changeOf(paths);
+    this.worktreeChecks.changed(change.worktrees);
+    if (change.read) this.readSoon(change.read);
+  }
+
+  private changeOf(paths: string[]) {
+    const root = this.path ?? "";
+    const gitDir = this.gitDir ?? joinPath(root, ".git");
+    return repositoryChange(paths, { root, gitDir, commonDir: this.commonDir ?? gitDir, others: this.otherWorktrees });
+  }
+
+  /** Reads the repository once its files settle. Unlike `reload` it lets a read under way finish. */
+  protected readSoon(kind: ReadKind) {
+    this.pendingKind = widerRead(this.pendingKind, kind);
     if (!this.isActive) {
       this.pendingReload = true;
       return;
     }
+    // the queue comes back to it once the read under way is done
+    if (!this.reads.isReading) this.readChangesSoon();
+  }
+
+  private readChangesSoon() {
     if (this.watchTimer) clearTimeout(this.watchTimer);
     this.watchTimer = setTimeout(() => {
-      if (this.busy != null) return;
-      const k = this.pendingKind ?? "full";
+      if (this.busy != null || this.reads.isReading || !this.pendingKind) return;
+      const k = this.pendingKind;
       this.pendingKind = null;
       void (k === "full" ? this.reload(true) : this.reloadStatus());
-    }, 500);
+    }, this.reads.delay);
   }
 
   /** git status 를 실행하고 걸린 시간(ms)도 */
-  protected async timedStatus(): Promise<[Awaited<ReturnType<typeof git>>, number]> {
+  private async timedStatus(signal: AbortSignal): Promise<[Awaited<ReturnType<typeof git>>, number]> {
     const secs = performance.now();
-    const r = await this.g(["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all"]);
+    const r = await this.g(["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all"], { signal });
     return [r, performance.now() - secs];
   }
 
   /**
-   * 가벼운 새로 고침: 작업 트리·스테이지 상태와 줄 수만(커밋 목록·브랜치는 그대로).
+   * 가벼운 새로 고침: 작업 트리·스테이지 상태만(커밋 목록·브랜치는 그대로).
    * 변경이 생기거나 다 없어져 '작업 중인 변경' 행이 생기고 없어지면 전체를 다시 읽는다.
    */
   async reloadStatus() {
+    await this.reads.run("status", true);
+  }
+
+  private async readStatus(signal: AbortSignal) {
     const path = this.path;
     if (!path) return;
-    const gen = ++this.statusGeneration;
+    this.statusGeneration++;
     const started = performance.now();
     try {
-      const [[st, statusMs], un, sn] = await Promise.all([
-        this.timedStatus(),
-        this.g(["diff", "--no-ext-diff", "--numstat", "-z"], { ok: [0, 128] }),
-        this.g(["diff", "--cached", "--no-ext-diff", "-M", "--numstat", "-z"], { ok: [0, 128] }),
-      ]);
-      if (gen !== this.statusGeneration || this.path !== path) return;
+      const [st, statusMs] = await this.timedStatus(signal);
+      if (signal.aborted || this.path !== path) return;
       const newStatus = P.parseStatus(st.stdout);
       if (statusIsEmpty(newStatus) !== statusIsEmpty(this.status) || newStatus.branch !== this.status.branch) {
-        await this.reload(true);
+        await this.readAll(true, signal);
         return;
       }
       this.status = newStatus;
-      this.unstagedStats = P.parseNumstat(un.stdout);
-      this.stagedStats = P.parseNumstat(sn.stdout);
+      this.countLinesAgain();
       this.repoState = await this.detectState();
       await this.prefillMergeMessage();
       this.fixSelection();
@@ -836,7 +904,44 @@ export abstract class RepoCore extends Observable implements AgentHost {
       trace(`status reload ${Math.round(performance.now() - started)}ms (status ${Math.round(statusMs)}ms)`);
       this.refreshIndexIfSlow(statusMs);
     } catch {
-      await this.reload(true);
+      if (!signal.aborted) await this.readAll(true, signal);
+    }
+  }
+
+  // MARK: - Line counts of the working changes
+
+  /** The numbers already on screen stay until the new ones are there. */
+  private countLinesAgain() {
+    this.unstagedRows.invalidate();
+    this.stagedRows.invalidate();
+    void this.countVisibleLines();
+  }
+
+  private async countVisibleLines() {
+    const path = this.path;
+    if (!path || this.lineStats) return;
+    const { signal } = (this.lineStats = new AbortController());
+    // rows change one after another while the list draws or scrolls
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const count = async (files: FileChange[], command: string[]) => {
+      if (!files.length) return {};
+      const r = await git([...command, "--", ...files.flatMap(P.changePaths)], path, { ok: [0, 128], signal }).catch(() => null);
+      return r ? P.parseNumstat(r.stdout) : {};
+    };
+    while (!signal.aborted) {
+      const unstaged = this.unstagedRows.take();
+      const staged = this.stagedRows.take();
+      if (!unstaged.length && !staged.length) {
+        this.lineStats = null;
+        return;
+      }
+      const unstagedLines = await count(unstaged, ["diff", "--no-ext-diff", "--numstat", "-z"]);
+      const stagedLines = await count(staged, ["diff", "--cached", "--no-ext-diff", "-M", "--numstat", "-z"]);
+      // another repository opened; it counts on its own
+      if (signal.aborted) return;
+      this.unstagedStats = { ...this.unstagedStats, ...unstagedLines };
+      this.stagedStats = { ...this.stagedStats, ...stagedLines };
+      this.emit();
     }
   }
 

@@ -1,5 +1,5 @@
 import { FILE_ROW_HEIGHT, FILE_ROW_PITCH, visibleFileRange } from "../lib/visible-file-range";
-import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { changeId, type FileChange, type LineStat, renameCaption, StatusBadge, treeRows } from "@/entities/git";
 import { t } from "@/shared/i18n";
 import { FileFolderRow, fileIndent, FileRow, type MenuItem, showContextMenu, useFileViewMode } from "@/shared/ui";
@@ -13,6 +13,7 @@ export function ChangeList({
   onOpen,
   menu,
   folderMenu,
+  onVisible,
 }: {
   changes: FileChange[];
   isSelected: (c: FileChange) => boolean;
@@ -23,6 +24,8 @@ export function ChangeList({
   menu: (c: FileChange) => MenuItem[];
   /** 트리의 폴더 줄 우클릭 메뉴(경로는 저장소 기준) */
   folderMenu?: (path: string) => MenuItem[];
+  /** The files whose rows are on screen, each time they change */
+  onVisible?: (files: FileChange[]) => void;
 }) {
   const mode = useFileViewMode();
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
@@ -54,8 +57,11 @@ export function ChangeList({
     else s.add(p);
     setCollapsed(s);
   };
+  const latest = useRef(onVisible);
+  latest.current = onVisible;
+  const reportRows = useCallback((visible: typeof rows) => latest.current?.(visible.flatMap((r) => (r.kind === "file" ? [r.change] : []))), []);
   return (
-    <VisibleFileRows rows={rows} render={(r) =>
+    <VisibleFileRows rows={rows} onVisible={reportRows} render={(r) =>
         r.kind === "folder" ? (
           <FileFolderRow
             key={r.id}
@@ -76,7 +82,7 @@ export function ChangeList({
 
 
 /** 전체 목록 높이는 유지하고 스크롤 근처의 행만 만들어 변경 화면 진입 비용을 제한한다. */
-function VisibleFileRows<T extends { id: string }>({ rows, render }: { rows: T[]; render: (row: T) => ReactNode }) {
+function VisibleFileRows<T extends { id: string }>({ rows, render, onVisible }: { rows: T[]; render: (row: T) => ReactNode; onVisible: (rows: T[]) => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const [range, setRange] = useState({ first: 0, last: 40 });
   const virtual = rows.length > 120;
@@ -100,6 +106,8 @@ function VisibleFileRows<T extends { id: string }>({ rows, render }: { rows: T[]
     observer.observe(viewport); observer.observe(element);
     return () => { viewport.removeEventListener("scroll", update); observer.disconnect(); };
   }, [virtual, rows.length]);
+  useEffect(() => onVisible(virtual ? rows.slice(range.first, range.last) : rows), [rows, virtual, range, onVisible]);
+  useEffect(() => () => onVisible([]), [onVisible]);
   // rows are 28px with the board's 4px between them
   if (!virtual) return <div className="col file-list">{rows.map(render)}</div>;
   return <div ref={ref} className="file-list-virtual" style={{ height: Math.max(0, rows.length * FILE_ROW_PITCH - (FILE_ROW_PITCH - FILE_ROW_HEIGHT)) }} data-total-rows={rows.length}>

@@ -4,6 +4,7 @@ import { type WorkingStatus, type Worktree, worktreeStats, type WorktreeStats } 
 import { basename, dirname, joinPath, samePath, samePathKey } from "@/shared/config";
 import { t } from "@/shared/i18n";
 import { git } from "@/shared/platform";
+import { PARALLEL_WORKTREES } from "../../lib/worktree-checks";
 import { pendingRowsKey } from "./core";
 import { RepoRebase } from "./rebase";
 
@@ -68,39 +69,60 @@ export abstract class RepoWorktrees extends RepoRebase {
     }
   }
 
-  /** 워크트리마다 변경 파일 수와 원격 대비 ↑↓ (에이전트 패널 카드), and other worktrees' changes for their graph rows */
+  private worktreeRefresh: Promise<void> | null = null;
+
+  /**
+   * 워크트리마다 변경 파일 수와 원격 대비 ↑↓ (에이전트 패널 카드), and other worktrees' changes for their graph rows.
+   * Only the worktrees that changed are read, a few at a time.
+   */
   async refreshWorktreeStats() {
-    const list = this.worktrees.filter((w) => !w.prunable);
-    const path = this.path;
-    const stats: Record<string, WorktreeStats> = {};
-    const status: Record<string, WorkingStatus> = {};
-    await Promise.all(
-      list.map(async (w) => {
-        if (samePath(w.path, path)) {
-          stats[w.path] = worktreeStats(this.status);
-          return;
-        }
-        try {
-          const r = await git(["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=normal"], w.path);
-          status[w.path] = P.parseStatus(r.stdout);
-          stats[w.path] = worktreeStats(status[w.path]);
-        } catch {
-          /* 폴더가 사라짐 */
-        }
-      }),
-    );
-    if (this.path !== path) return;
-    let changed = false;
-    if (JSON.stringify(stats) !== JSON.stringify(this.worktreeStats)) {
-      this.worktreeStats = stats;
-      changed = true;
-    }
-    if (JSON.stringify(status) !== JSON.stringify(this.worktreeStatus)) {
-      this.worktreeStatus = status;
-      changed = true;
-      // a worktree gained or lost its changes (or moved its HEAD): redraw the graph with its row
-      if (this.lastLog && this.lastLog.pending !== pendingRowsKey(this.pendingWorktrees(this.worktrees))) void this.reload(true);
-    }
+    if (this.worktreeReads) return this.worktreeRefresh ?? undefined;
+    const reads = (this.worktreeReads = new AbortController());
+    this.worktreeRefresh = this.readChangedWorktrees(reads.signal).finally(() => {
+      if (this.worktreeReads === reads) this.worktreeReads = null;
+    });
+    await this.worktreeRefresh;
+  }
+
+  private async readChangedWorktrees(signal: AbortSignal) {
+    const here = this.worktrees.find((w) => samePath(w.path, this.path));
+    const others = this.otherWorktrees.filter((w) => !w.prunable).map((w) => w.path);
+    const gone = Object.keys(this.worktreeStatus).filter((path) => !others.includes(path));
+    let changed = gone.length > 0;
+    for (const path of gone) this.showWorktree(path, null);
+    if (here) changed = this.showWorktreeStats(here.path, worktreeStats(this.status)) || changed;
     if (changed) this.emit();
+    const due = this.worktreeChecks.due(others, performance.now() / 1000);
+    const readNext = async (): Promise<void> => {
+      const path = due.shift();
+      if (!path || signal.aborted) return;
+      this.worktreeChecks.started(path);
+      const started = performance.now();
+      // null: the folder is gone
+      const r = await git(["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=normal"], path, { signal }).catch(() => null);
+      if (signal.aborted) return;
+      this.worktreeChecks.finished(path, (performance.now() - started) / 1000, performance.now() / 1000);
+      if (this.showWorktree(path, r && P.parseStatus(r.stdout))) this.emit();
+      return readNext();
+    };
+    await Promise.all(Array.from({ length: PARALLEL_WORKTREES }, readNext));
+    // a worktree gained or lost its changes (or moved its HEAD): redraw the graph with its row
+    if (!signal.aborted && this.lastLog && this.lastLog.pending !== pendingRowsKey(this.pendingWorktrees(this.worktrees))) this.readSoon("full");
+  }
+
+  /** Whether the worktree looks different now */
+  private showWorktree(path: string, status: WorkingStatus | null) {
+    const counted = this.showWorktreeStats(path, status && worktreeStats(status));
+    if (JSON.stringify(status ?? undefined) === JSON.stringify(this.worktreeStatus[path])) return counted;
+    const { [path]: _, ...rest } = this.worktreeStatus;
+    this.worktreeStatus = status ? { ...rest, [path]: status } : rest;
+    return true;
+  }
+
+  private showWorktreeStats(path: string, stats: WorktreeStats | null) {
+    if (JSON.stringify(stats ?? undefined) === JSON.stringify(this.worktreeStats[path])) return false;
+    const { [path]: _, ...rest } = this.worktreeStats;
+    this.worktreeStats = stats ? { ...rest, [path]: stats } : rest;
+    return true;
   }
 }
