@@ -34,6 +34,8 @@ export interface RunOptions {
   env?: Record<string, string>;
   stdin?: string;
   timeoutMs?: number;
+  /** Ends the program when it aborts */
+  signal?: AbortSignal;
 }
 
 export interface EnvInfo {
@@ -120,6 +122,19 @@ export interface AgentScan {
   processes: AgentProcess[];
 }
 
+const processGroups = new WeakMap<AbortSignal, string>();
+
+/** The name under which the backend knows the processes of a signal */
+function processGroup(signal: AbortSignal): string {
+  let group = processGroups.get(signal);
+  if (!group) {
+    const name = crypto.randomUUID();
+    processGroups.set(signal, (group = name));
+    signal.addEventListener("abort", () => void invoke("stop_processes", { group: name }).catch(() => undefined), { once: true });
+  }
+  return group;
+}
+
 export const ipc = {
   takeAppLaunches: () => invoke<({ Ok: AppLaunch } | { Err: string })[]>("take_app_launches"),
   onAppLaunch: (fn: () => void): Promise<UnlistenFn> => listen("app-launch", fn),
@@ -131,6 +146,7 @@ export const ipc = {
       env: o.env ?? null,
       stdin: o.stdin ?? null,
       timeoutMs: o.timeoutMs ?? null,
+      group: o.signal ? processGroup(o.signal) : null,
     }),
   /** run 과 같되 stdout 을 바이트 그대로 base64 로(이미지 등) */
   runBytes: (program: string, args: string[], o: { cwd?: string; env?: Record<string, string> } = {}) =>

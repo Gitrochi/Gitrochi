@@ -117,6 +117,9 @@ jobs:
       - name: Git 파서 · 충돌 · 줄 단위 패치 회귀 테스트
         run: bash macos/Tools/test-git-core.sh
 
+      - name: One repository read at a time
+        run: bash macos/Tools/test-repository-reads.sh
+
       - name: Repository index from Swift (C ABI, SQLite, C++ tokenizer)
         run: bash macos/Tools/test-repository-index.sh
 

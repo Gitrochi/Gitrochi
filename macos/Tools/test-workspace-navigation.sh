@@ -302,6 +302,7 @@ import SwiftUI
         precondition(SharedHeights.share([1000, 30], available: 300, floor: 96) == [270, 30])
         precondition(SharedHeights.share([1000, 1000], available: 300, floor: 96) == [150, 150])
         precondition(SharedHeights.share([1000, 1000], available: 100, floor: 96) == [96, 96])
+        precondition(SharedHeights.unshared(300) == 300 && SharedHeights.unshared(320_000) == 2000)
         }
         print("PASS: independent documents, selection and background reload; pages that need a repository refused without one; all 12 pages; account host normalization and profile URLs; isolated per-repository restore")
     }

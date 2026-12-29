@@ -61,7 +61,7 @@ struct WorkingChangesView: View {
                         ChangeList(changes: store.status.unstaged, isSelected: isOpen, stats: store.unstagedStats,
                                    actionIcon: "plus.circle", actionHelp: String(localized: "Stage"),
                                    onAction: { files in Task { await store.stage(files) } },
-                                   onOpen: open) { c in
+                                   onOpen: open, onVisible: store.changeRow) { c in
                             Button("Stage") { Task { await store.stage([c]) } }
                             Button("Discard changes…", role: .destructive) { store.confirmDiscard(c) }
                             Divider()
@@ -80,7 +80,7 @@ struct WorkingChangesView: View {
                         ChangeList(changes: store.status.staged, isSelected: isOpen, stats: store.stagedStats,
                                    actionIcon: "minus.circle", actionHelp: String(localized: "Unstage"),
                                    onAction: { files in Task { await store.unstage(files) } },
-                                   onOpen: open) { c in
+                                   onOpen: open, onVisible: store.changeRow) { c in
                             Button("Unstage") { Task { await store.unstage([c]) } }
                             Divider()
                             if c.kind != .added {

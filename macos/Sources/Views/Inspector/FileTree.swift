@@ -90,6 +90,8 @@ struct ChangeList<MenuContent: View>: View {
     var actionTitle: String? = nil
     var onAction: ([FileChange]) -> Void = { _ in }
     let onOpen: (FileChange) -> Void
+    /// A file's row came on screen (true) or left it
+    var onVisible: (FileChange, Bool) -> Void = { _, _ in }
     @ViewBuilder let menu: (FileChange) -> MenuContent
 
     @AppStorage(fileViewModeKey) private var mode = "list"
@@ -129,6 +131,8 @@ struct ChangeList<MenuContent: View>: View {
                 // Space stages or unstages where the list has that action, and opens the file elsewhere
                 space: actionIcon == nil ? nil : { onAction([c]) })
             .contextMenu { menu(c) }
+            .onAppear { onVisible(c, true) }
+            .onDisappear { onVisible(c, false) }
     }
 
     private func toggle(_ path: String) {
