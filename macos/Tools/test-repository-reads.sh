@@ -28,6 +28,12 @@ struct FileChange: Hashable {
     var started: [ReadQueue.Request] = []
     var completed: [ReadKind] = []
     var active = 0, mostActive = 0, idle = 0
+    /// A read goes on until it may finish or is stopped, so no check depends on how fast the computer is
+    var mayFinish = false
+
+    func reading(_ count: Int) async {
+        while started.count < count { try? await Task.sleep(for: .milliseconds(1)) }
+    }
 }
 
 @main struct RepositoryReadTests {
@@ -44,32 +50,35 @@ struct FileChange: Hashable {
             log.started.append(request)
             log.active += 1
             log.mostActive = max(log.mostActive, log.active)
-            try? await Task.sleep(for: .milliseconds(60))
+            while !log.mayFinish, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(1)) }
             log.active -= 1
             if !Task.isCancelled { log.completed.append(request.kind) }
         }, idle: { log.idle += 1 })
         await withTaskGroup(of: Void.self) { group in
-            for _ in 0..<6 {
+            for i in 1...6 {
                 group.addTask { await queue.run(.full, quiet: true) }
-                try? await Task.sleep(for: .milliseconds(10))
+                await log.reading(i)
             }
+            log.mayFinish = true
         }
         check(log.mostActive == 1, "Two reads of one repository ran at the same time")
         check(log.completed == [.full], "An outdated read finished: \(log.completed)")
         check(!queue.isReading && log.idle == 1, "The queue isn't idle after its last read")
 
         // a newer request takes over what the stopped one was asked for
-        log.started = []; log.completed = []
+        log.started = []; log.completed = []; log.mayFinish = false
         async let shown: Void = queue.run(.full, quiet: false)
-        try await Task.sleep(for: .milliseconds(20))
+        await log.reading(1)
         async let status: Void = queue.run(.status, quiet: true)
+        await log.reading(2)
+        log.mayFinish = true
         _ = await (shown, status)
         check(log.started.last == .init(kind: .full, quiet: false), "The full read or its error was lost")
         check(log.completed == [.full], "The caller returned before the repository was read")
 
-        log.completed = []
+        log.started = []; log.completed = []; log.mayFinish = false
         async let closing: Void = queue.run(.full, quiet: true)
-        try await Task.sleep(for: .milliseconds(20))
+        await log.reading(1)
         queue.cancel()
         await closing
         check(log.completed.isEmpty && !queue.isReading, "A closed repository was still read")

@@ -18,7 +18,8 @@ import { RepoStore } from "@/entities/repo";
 let fixture = "";
 /** Every git the store started, with how it ended */
 const runs: { args: string[]; cwd: string; stopped: boolean; done: boolean }[] = [];
-let slowStatus = 0;
+/** git status answers once this resolves or it is stopped, so no check depends on how fast the computer is */
+let statusMayFinish: Promise<void> = Promise.resolve();
 vi.mock("@/shared/api/ipc", () => ({
   ipc: {
     exists: async () => false,
@@ -30,8 +31,8 @@ vi.mock("@/shared/api/ipc", () => ({
     run: async (exe: string, args: string[], o: { cwd: string; env: Record<string, string>; signal?: AbortSignal }) => {
       const run = { args: args.slice(args.indexOf("core.pager=cat") + 1), cwd: o.cwd, stopped: false, done: false };
       runs.push(run);
-      o.signal?.addEventListener("abort", () => { if (!run.done) run.stopped = true; });
-      if (run.args[0] === "status") await new Promise((resolve) => setTimeout(resolve, slowStatus));
+      const aborted = new Promise<void>((resolve) => o.signal?.addEventListener("abort", () => { if (!run.done) run.stopped = true; resolve(); }));
+      if (run.args[0] === "status") await Promise.race([statusMayFinish, aborted]);
       return new Promise((resolve) => {
         const env = { ...process.env, GIT_CONFIG_GLOBAL: join(fixture, "empty-config"), GIT_CONFIG_NOSYSTEM: "1", ...o.env };
         const child = spawn(exe, args, { cwd: o.cwd, env, signal: o.signal });
@@ -49,28 +50,36 @@ vi.mock("@/shared/api/ipc", () => ({
 const { git } = await import("@/shared/platform/git");
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const gate = () => {
+  let open!: () => void;
+  return { opened: new Promise<void>((resolve) => { open = resolve; }), open };
+};
 const change = (path: string, kind: FileChange["kind"] = "modified", oldPath: string | null = null): FileChange => ({ path, oldPath, kind, staged: false });
 
 describe("one read at a time", () => {
   const recorder = () => {
     const log = { started: [] as ReadRequest[], completed: [] as string[], active: 0, mostActive: 0, idle: 0 };
+    // a read goes on until it may finish or is stopped
+    const finish = gate();
     const queue = new ReadQueue(async (request, signal) => {
       log.started.push(request);
       log.mostActive = Math.max(log.mostActive, ++log.active);
-      await sleep(40);
+      await Promise.race([finish.opened, new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve()))]);
       log.active--;
       if (!signal.aborted) log.completed.push(request.kind);
     }, () => { log.idle++; });
-    return { log, queue };
+    const reading = (count: number) => vi.waitFor(() => expect(log.started).toHaveLength(count), { interval: 1, timeout: 5000 });
+    return { log, queue, reading, finish: finish.open };
   };
 
   it("stops an outdated read and never runs two", async () => {
-    const { log, queue } = recorder();
+    const { log, queue, reading, finish } = recorder();
     const callers: Promise<void>[] = [];
-    for (let i = 0; i < 6; i++) {
+    for (let i = 1; i <= 6; i++) {
       callers.push(queue.run("full", true));
-      await sleep(8);
+      await reading(i);
     }
+    finish();
     await Promise.all(callers);
     expect(log.mostActive).toBe(1);
     expect(log.completed).toEqual(["full"]);
@@ -79,20 +88,23 @@ describe("one read at a time", () => {
   });
 
   it("takes over what the stopped read was asked for", async () => {
-    const { log, queue } = recorder();
+    const { log, queue, reading, finish } = recorder();
     const full = queue.run("full", false);
-    await sleep(10);
-    await Promise.all([full, queue.run("status", true)]);
+    await reading(1);
+    const status = queue.run("status", true);
+    await reading(2);
+    finish();
+    await Promise.all([full, status]);
     expect(log.started.at(-1)).toEqual({ kind: "full", quiet: false });
     expect(log.completed).toEqual(["full"]);
   });
 
   it("stops when the repository closes", async () => {
-    const { log, queue } = recorder();
-    const reading = queue.run("full", true);
-    await sleep(10);
+    const { log, queue, reading } = recorder();
+    const closing = queue.run("full", true);
+    await reading(1);
     queue.cancel();
-    await reading;
+    await closing;
     expect(log.completed).toEqual([]);
     expect(queue.isReading).toBe(false);
   });
@@ -178,7 +190,7 @@ describe("what a changed file means", () => {
   });
 });
 
-describe("the store on a repository with many changes", () => {
+describe("the store on a repository with many changes", { timeout: 30_000 }, () => {
   let repo = "";
   let other = "";
   let store: RepoStore;
@@ -202,50 +214,58 @@ describe("the store on a repository with many changes", () => {
     store.isActive = true;
     store.path = repo;
     (store as unknown as { gitDir: string }).gitDir = join(repo, ".git");
-    slowStatus = 0;
+    statusMayFinish = Promise.resolve();
     runs.length = 0;
-  });
+  }, 60_000);
   afterEach(async () => {
     store.path = null;
     await sleep(150);
     rmSync(fixture, { recursive: true, force: true });
   });
   const of = (command: string) => runs.filter((r) => r.args[0] === command);
+  const statusReads = (count: number) => vi.waitFor(() => expect(of("status")).toHaveLength(count), { timeout: 10_000 });
 
   it("replaces an outdated read, whose git is stopped", async () => {
-    slowStatus = 120;
+    const status = gate();
+    statusMayFinish = status.opened;
     const first = store.reload();
-    await sleep(60);
-    await Promise.all([first, store.reload()]);
+    await statusReads(1);
+    const second = store.reload();
+    await statusReads(2);
+    status.open();
+    await Promise.all([first, second]);
     expect(store.status.unstaged).toHaveLength(300);
     expect(of("status").map((r) => r.stopped)).toEqual([true, false]);
     expect(store.errorMessage).toBeNull();
   });
 
   it("lets a read finish when files keep changing, then reads once more", async () => {
-    slowStatus = 700;
+    const status = gate();
+    statusMayFinish = status.opened;
     const reading = store.reload(true);
+    await statusReads(1);
     for (let i = 0; i < 6; i++) {
       await sleep(100);
       (store as unknown as Internals).fileSystemChanged([join(repo, "src/file-1.txt")]);
     }
-    await reading;
     expect(of("status").map((r) => r.stopped)).toEqual([false]);
-    slowStatus = 0;
-    await vi.waitFor(() => expect(of("status")).toHaveLength(2), { timeout: 5000 });
-  }, 15_000);
+    status.open();
+    await reading;
+    expect(of("status")[0].stopped).toBe(false);
+    await statusReads(2);
+  });
 
   it("counts lines only for the rows on screen", async () => {
     await store.reload();
     await sleep(200);
     expect(of("diff")).toHaveLength(0);
     store.showChangeRows("unstaged", store.status.unstaged.slice(0, 20));
-    await vi.waitFor(() => expect(Object.keys(store.unstagedStats)).toHaveLength(20), { timeout: 5000 });
+    await vi.waitFor(() => expect(Object.keys(store.unstagedStats)).toHaveLength(20), { timeout: 10_000 });
     expect(store.unstagedStats[store.status.unstaged[0].path]).toEqual({ added: 1, deleted: 0 });
     expect(of("diff").map((r) => r.args.slice(r.args.indexOf("--") + 1).length)).toEqual([20]);
     // another status read counts them again, and nothing else
     await store.reloadStatus();
-    await vi.waitFor(() => expect(of("diff")).toHaveLength(2), { timeout: 5000 });
+    await vi.waitFor(() => expect(of("diff")).toHaveLength(2), { timeout: 10_000 });
     expect(of("diff")[1].args.slice(of("diff")[1].args.indexOf("--") + 1)).toHaveLength(20);
   });
 
@@ -262,7 +282,7 @@ describe("the store on a repository with many changes", () => {
     await vi.waitFor(async () => {
       await store.refreshWorktreeStats();
       expect(store.worktreeStats[there]).toMatchObject({ added: 1 });
-    }, { timeout: 5000 });
+    }, { timeout: 10_000 });
     expect(reads()).toBe(2);
   });
 
@@ -272,10 +292,10 @@ describe("the store on a repository with many changes", () => {
     writeFileSync(join(other, "new.txt"), "new\n");
     (store as unknown as Internals).fileSystemChanged([join(repo, ".git/worktrees/other/index")]);
     const rows = () => store.entries.filter((e) => wipWorktree(e.commit) != null).length;
-    for (let i = 0; i < 40 && !rows(); i++) {
+    for (let i = 0; i < 150 && !rows(); i++) {
       void store.refreshWorktreeStats();
       await sleep(100);
     }
     expect(rows()).toBe(1);
-  }, 15_000);
+  });
 });
