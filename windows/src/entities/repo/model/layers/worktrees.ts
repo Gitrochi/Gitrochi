@@ -107,7 +107,8 @@ export abstract class RepoWorktrees extends RepoRebase {
     };
     await Promise.all(Array.from({ length: PARALLEL_WORKTREES }, readNext));
     // a worktree gained or lost its changes (or moved its HEAD): redraw the graph with its row
-    if (!signal.aborted && this.lastLog && this.lastLog.pending !== pendingRowsKey(this.pendingWorktrees(this.worktrees))) this.readSoon("full");
+    if (signal.aborted || this.fullReadWaits || !this.lastLog) return;
+    if (this.lastLog.pending !== pendingRowsKey(this.pendingWorktrees(this.worktrees))) this.readSoon("full");
   }
 
   /** Whether the worktree looks different now */

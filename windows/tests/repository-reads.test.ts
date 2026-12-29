@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { FileChange } from "@/entities/git";
+import { type FileChange, wipWorktree } from "@/entities/git";
 import { LineStatRequests } from "@/entities/repo/lib/line-stat-requests";
 import { allSettled, readDelay, ReadQueue, type ReadRequest } from "@/entities/repo/lib/read-queue";
 import { repositoryChange, type RepositoryPlace } from "@/entities/repo/lib/repository-change";
@@ -265,4 +265,17 @@ describe("the store on a repository with many changes", () => {
     }, { timeout: 5000 });
     expect(reads()).toBe(2);
   });
+
+  it("draws another worktree's row even while the worktrees are asked for again and again", async () => {
+    await store.reload();
+    await store.refreshWorktreeStats();
+    writeFileSync(join(other, "new.txt"), "new\n");
+    (store as unknown as Internals).fileSystemChanged([join(repo, ".git/worktrees/other/index")]);
+    const rows = () => store.entries.filter((e) => wipWorktree(e.commit) != null).length;
+    for (let i = 0; i < 40 && !rows(); i++) {
+      void store.refreshWorktreeStats();
+      await sleep(100);
+    }
+    expect(rows()).toBe(1);
+  }, 15_000);
 });

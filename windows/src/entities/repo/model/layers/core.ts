@@ -705,6 +705,7 @@ export abstract class RepoCore extends Observable implements AgentHost {
     if (request.kind === "status") return this.readStatus(signal);
     // it covers what the watcher reported until now
     if (this.watchTimer) clearTimeout(this.watchTimer);
+    this.watchTimer = null;
     this.pendingKind = null;
     this.pendingReload = false;
     await this.readAll(request.quiet, signal);
@@ -857,9 +858,15 @@ export abstract class RepoCore extends Observable implements AgentHost {
     if (!this.reads.isReading) this.readChangesSoon();
   }
 
+  /** A full read is about to start: asking for another one would only put it off */
+  protected get fullReadWaits() {
+    return this.watchTimer != null && this.pendingKind === "full";
+  }
+
   private readChangesSoon() {
     if (this.watchTimer) clearTimeout(this.watchTimer);
     this.watchTimer = setTimeout(() => {
+      this.watchTimer = null;
       if (this.busy != null || this.reads.isReading || !this.pendingKind) return;
       const k = this.pendingKind;
       this.pendingKind = null;

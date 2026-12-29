@@ -533,7 +533,7 @@ final class RepoStore: Identifiable {
         worktrees = []; worktreeStats = [:]; worktreeStatus = [:]; remoteURLs = [:]; target = nil; pullRequests = []; prState = .idle
         aiWorking = nil; aiNotice = nil; commitMessageFailure = nil; explanations = [:]; explaining = []; explainFailures = [:]; undoStack = []
         ciBadgeTask?.cancel(); ciBadgeTask = nil
-        detailTask?.cancel(); diffTask?.cancel(); watchTask?.cancel()
+        detailTask?.cancel(); diffTask?.cancel(); watchTask?.cancel(); watchTask = nil
     }
 
     // MARK: - 새로 고침
@@ -588,7 +588,7 @@ final class RepoStore: Identifiable {
         guard url != nil else { return }
         guard request.kind == .full else { return await readStatus() }
         // it covers what the watcher reported until now
-        watchTask?.cancel()
+        watchTask?.cancel(); watchTask = nil
         pendingKind = nil
         pendingReload = false
         await readAll(quiet: request.quiet)
@@ -729,11 +729,16 @@ final class RepoStore: Identifiable {
         if !reads.isReading { readChangesSoon() }
     }
 
+    /// A full read is about to start: asking for another one would only put it off
+    var fullReadWaits: Bool { watchTask != nil && pendingKind == .full }
+
     private func readChangesSoon() {
         watchTask?.cancel()
         watchTask = Task {
             try? await Task.sleep(for: reads.delay)
-            guard !Task.isCancelled, busy == nil, !reads.isReading, let kind = pendingKind else { return }
+            guard !Task.isCancelled else { return }
+            watchTask = nil
+            guard busy == nil, !reads.isReading, let kind = pendingKind else { return }
             pendingKind = nil
             await reads.run(kind, quiet: true)
         }

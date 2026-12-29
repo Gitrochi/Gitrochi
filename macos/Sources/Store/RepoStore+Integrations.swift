@@ -103,7 +103,8 @@ extension RepoStore {
             for await read in group { show(read, of: url) }
         }
         // a worktree gained or lost its changes (or moved its HEAD): redraw the graph with its row
-        if !Task.isCancelled, self.url == url, let drawn = drawnPendingKey, drawn != Self.pendingKey(pendingWorktrees(worktrees)) { readSoon(.full) }
+        if Task.isCancelled || self.url != url || fullReadWaits { return }
+        if let drawn = drawnPendingKey, drawn != Self.pendingKey(pendingWorktrees(worktrees)) { readSoon(.full) }
     }
 
     private struct WorktreeRead {
