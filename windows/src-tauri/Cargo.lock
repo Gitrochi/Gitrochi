@@ -1434,7 +1434,7 @@ dependencies = [
 
 [[package]]
 name = "gitrochi"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "dirs 5.0.1",
  "gitrochi-index",
